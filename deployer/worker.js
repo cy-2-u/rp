@@ -463,11 +463,10 @@ async function handleDeploy(request, origin) {
   const r2Detect = await cfApi(token, `/accounts/${accountId}/r2/buckets/${R2_NAME}`);
   const r2Exists = r2Detect.ok;
 
-  if (r2Exists) {
-    const patched = await applyConfig();
-    if (!patched.ok) return json({ ok: false, error: '更新配置失败：' + cfErrorText(patched.errors) }, 200, origin);
-    return finish('update');
-  }
+  // 已有项目（部署页对存量项目重跑）：只重新上传文件，不 PATCH 配置——
+  // 部署器常量指向共享桶 rphub，重绑会把自建桶项目（如 zhao/zhaox）的
+  // RP_SYNC_R2 指到错误桶上。密码与绑定保持用户已设值，与 /api/update 语义一致。
+  if (r2Exists) return finish('update');
 
   const dep1 = await uploadDeployment(token, accountId, projectNameFinal, files.workerBytes, files.assetFiles);
   if (dep1.error) return json({ ok: false, error: dep1.error }, 200, origin);

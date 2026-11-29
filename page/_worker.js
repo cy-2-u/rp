@@ -93,7 +93,7 @@ async function config(env, ctx) {
 }
 async function adapter(env, ctx) {
     const cfg = await config(env, ctx);
-    const url = String(env.RPHUB_ADAPTER_URL || cfg.adapter?.externalUrl || '').trim();
+    const url = String(cfg.adapter?.externalUrl || '').trim();
     const s = state(env);
     if (s.adapter?.url === url && s.adapter.until > Date.now()) return s.adapter.value;
     const loading = (async () => {

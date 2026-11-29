@@ -64,7 +64,7 @@ for (const name of staticList) assert.ok(routes.exclude.some(route => name.start
 assert.ok(worker.includes('data-rp-sync-restore'), '恢复页携带客户端识别标记');
 
 // 7. 部署器清单 ↔ page/ 实际文件：加文件忘更新 ASSETS 就是静默残废部署，此处双向锁死
-//（rp-hub.js 是 v1 存档，参与 Worker 直供但不进部署器清单）。
+//（rp-hub.js 是 v1 存档：不进部署器清单、不在 Worker 直供列表，仅作协议演进档案保留）。
 const deployer = await readFile(new URL('../deployer/worker.js', import.meta.url), 'utf8');
 const deployerFiles = new Set([one(deployer, /const WORKER_FILE = '([^']+)'/, 'deployer worker file'), ...[...deployer.matchAll(/path: '([^']+)'/g)].map(m => m[1])]);
 const { readdir } = await import('node:fs/promises');

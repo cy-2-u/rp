@@ -15,7 +15,7 @@
 ### 2.1 脚本链
 
 ```
-1. 外部适配脚本   ← page/config.json 的 adapter.externalUrl（env RPHUB_ADAPTER_URL 可覆盖）
+1. 外部适配脚本   ← page/config.json 的 adapter.externalUrl（仓库硬编码，不再读环境变量）
 2. 部署兜底脚本   ← page/adapter/rp-hub-v2.js（开箱即用）
 3. R2 last-good   ← rp-adapter/last-good-script-v2.js（最近一次验证通过的副本）
 → 全部失败：主页只注入协议内核与变更追踪，同步/图片显式报错

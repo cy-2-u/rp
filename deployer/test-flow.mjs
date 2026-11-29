@@ -304,8 +304,7 @@ async function deploy(body, ip, path = '/api/deploy', mockInit) {
   ok(data.ok === true && data.mode === 'update', '更新模式 ok', JSON.stringify(data));
   ok(saved.deployCalls === 1, '更新模式只部署一次', String(saved.deployCalls));
   ok(!saved.bucketBody, '更新模式不创建存储桶');
-  ok(saved.patches && saved.patches.length === 1, '更新模式仍同步密码变量');
-  ok(saved.patches[0].deployment_configs.production.r2_buckets.RP_SYNC_R2.name === 'rphub', '更新模式 PATCH 绑定');
+    ok(!saved.patches, '更新模式不改配置（密码保持用户已设值）');
 }
 
 // ---------- 3. R2 未开通（完整模式建桶失败）----------

@@ -1,5 +1,5 @@
 {
-  "adapter": { "externalUrl": "" },
+  "adapter": { "externalUrl": "https://raw.githubusercontent.com/cy-2-u/rp/main/page/adapter/rp-hub-v2.js" },
   "image": {
     "ynai": {
       "base": "https://nai.rinko.ai",

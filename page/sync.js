@@ -243,13 +243,13 @@
         } finally { db.close(); }
     }
     class Restore {
-        constructor(validate) { this.validate = validate; this.database = null; this.seen = new Set(); this.local = new Set(); this.count = 0; }
+        constructor() { this.database = null; this.seen = new Set(); this.local = new Set(); this.count = 0; }
         async consume(row) {
             this.count++;
             const d = this.database;
             if (row.type === 'localStorage') {
                 if (this.seen.size || d || !C.appKey(row.key) || typeof row.value !== 'string' || this.local.has(row.key)) throw C.fail('本地设置记录无效。');
-                this.local.add(row.key); if (!this.validate) localStorage.setItem(row.key, row.value); return;
+                this.local.add(row.key); localStorage.setItem(row.key, row.value); return;
             }
             if (row.type === 'database') {
                 if (d || this.seen.has(row.name) || !C.STORES[row.name] || !Array.isArray(row.stores)) throw C.fail('数据库头无效。');
@@ -258,20 +258,10 @@
                 if (new Set(defs.map(s => s.name)).size !== defs.length || defs.some(s => !C.STORES[row.name].includes(s.name) || s.keyPath != null && typeof s.keyPath !== 'string' && (!Array.isArray(s.keyPath) || !s.keyPath.length || s.keyPath.some(key => typeof key !== 'string')))) throw C.fail('对象存储定义无效。');
                 const validPath = path => path === '' || path.split('.').every(part => /^[$_\p{ID_Start}][$_\u200c\u200d\p{ID_Continue}]*$/u.test(part));
                 if (defs.some(s => s.keyPath != null && (Array.isArray(s.keyPath) ? s.keyPath.some(path => !validPath(path)) || s.autoIncrement : !validPath(s.keyPath) || s.keyPath === '' && s.autoIncrement))) throw C.fail('对象存储键路径无效。');
-                let db;
-                if (this.validate) {
-                    if ((await P.names()).includes(row.name)) {
-                        db = await P.open(row.name);
-                        try { for (const def of defs) if (db.objectStoreNames.contains(def.name)) { const store = db.transaction(def.name, 'readonly').objectStore(def.name); if (JSON.stringify(store.keyPath) !== JSON.stringify(def.keyPath ?? null) || store.autoIncrement !== Boolean(def.autoIncrement)) throw C.fail('本地数据库结构不兼容。'); } }
-                        finally { db.close(); }
-                    }
-                    db = null;
-                } else {
-                    db = await P.open(row.name, target => { for (const def of defs) if (!target.objectStoreNames.contains(def.name)) target.createObjectStore(def.name, { ...(def.keyPath != null ? { keyPath: def.keyPath } : {}), autoIncrement: Boolean(def.autoIncrement) }); });
-                    if (defs.some(def => !db.objectStoreNames.contains(def.name))) {
-                        const version = db.version + 1; db.close();
-                        db = await P.open(row.name, target => { for (const def of defs) if (!target.objectStoreNames.contains(def.name)) target.createObjectStore(def.name, { ...(def.keyPath != null ? { keyPath: def.keyPath } : {}), autoIncrement: Boolean(def.autoIncrement) }); }, version);
-                    }
+                let db = await P.open(row.name, target => { for (const def of defs) if (!target.objectStoreNames.contains(def.name)) target.createObjectStore(def.name, { ...(def.keyPath != null ? { keyPath: def.keyPath } : {}), autoIncrement: Boolean(def.autoIncrement) }); });
+                if (defs.some(def => !db.objectStoreNames.contains(def.name))) {
+                    const version = db.version + 1; db.close();
+                    db = await P.open(row.name, target => { for (const def of defs) if (!target.objectStoreNames.contains(def.name)) target.createObjectStore(def.name, { ...(def.keyPath != null ? { keyPath: def.keyPath } : {}), autoIncrement: Boolean(def.autoIncrement) }); }, version);
                 }
                 this.database = { name: row.name, db, stores: new Map(defs.map(def => [def.name, { def, keys: new Set(), finished: false, array: null }])) }; return;
             }
@@ -285,7 +275,7 @@
             if (row.type === 'recordArrayStart') { if (s.array) throw C.fail('数组头重复。'); s.array = { key: row.key, next: 0, values: [] }; return; }
             if (row.type === 'recordArrayItem') {
                 if (!s.array || C.canonical(s.array.key) !== C.canonical(row.key) || row.index !== s.array.next++) throw C.fail('数组记录顺序无效。');
-                if (!this.validate) s.array.values.push(row.value); return;
+                s.array.values.push(row.value); return;
             }
             if (row.type === 'recordArrayEnd') {
                 if (!s.array || row.length !== s.array.next || C.canonical(s.array.key) !== C.canonical(row.key)) throw C.fail('数组记录不完整。');
@@ -293,7 +283,7 @@
             }
             if (row.type === 'record') { if (s.array) throw C.fail('数组记录未结束。'); await this.write(s, row.key, row.value); return; }
             if (row.type !== 'storeEnd' || s.array) throw C.fail('对象存储结束标记无效。');
-            if (!this.validate) {
+            {
                 const tx = d.db.transaction(row.store, 'readwrite'), store = tx.objectStore(row.store), r = store.openKeyCursor();
                 r.onsuccess = () => { const cur = r.result; if (!cur) return; if (!C.excluded(d.name, row.store, cur.key) && !s.keys.has(C.canonical(cur.key))) store.delete(cur.key); cur.continue(); };
                 await P.txDone(tx);
@@ -310,20 +300,18 @@
             }
             if (s.keys.has(token)) throw C.fail('快照包含重复键。');
             s.keys.add(token);
-            if (C.excluded(this.database.name, s.def.name, key) || this.validate) return;
+            if (C.excluded(this.database.name, s.def.name, key)) return;
             const tx = this.database.db.transaction(s.def.name, 'readwrite'), store = tx.objectStore(s.def.name);
             if (s.def.keyPath != null) store.put(value); else store.put(value, key);
             await P.txDone(tx);
         }
         async finish(expected) {
             if (this.database || this.count !== expected) throw C.fail('快照不完整。');
-            if (!this.validate) {
-                for (const [key] of appEntries()) if (!this.local.has(key)) localStorage.removeItem(key);
-                for (const name of await P.names()) if (!this.seen.has(name)) {
-                    const db = await P.open(name);
-                    try { for (const store of C.STORES[name]) if (db.objectStoreNames.contains(store)) { const tx = db.transaction(store, 'readwrite'), s = tx.objectStore(store), r = s.openKeyCursor(); r.onsuccess = () => { const cur = r.result; if (!cur) return; if (!C.excluded(name, store, cur.key)) s.delete(cur.key); cur.continue(); }; await P.txDone(tx); } }
-                    finally { db.close(); }
-                }
+            for (const [key] of appEntries()) if (!this.local.has(key)) localStorage.removeItem(key);
+            for (const name of await P.names()) if (!this.seen.has(name)) {
+                const db = await P.open(name);
+                try { for (const store of C.STORES[name]) if (db.objectStoreNames.contains(store)) { const tx = db.transaction(store, 'readwrite'), s = tx.objectStore(store), r = s.openKeyCursor(); r.onsuccess = () => { const cur = r.result; if (!cur) return; if (!C.excluded(name, store, cur.key)) s.delete(cur.key); cur.continue(); }; await P.txDone(tx); } }
+                finally { db.close(); }
             }
         }
         abort() { this.database?.db?.close(); }
@@ -361,7 +349,7 @@
         const root = await C.validateManifest(reply.manifest), db = await cache();
         try {
             let completed = 0;
-            await C.pool(root.packs, 4, async p => {
+            await C.pool(root.packs, 6, async p => {
                 let bytes = await readCache(db, 'packs', p.checksum);
                 if (!bytes || bytes.length !== p.length || await C.hash(bytes) !== p.checksum) {
                     bytes = await C.bounded(await request('/api/rp-sync/pack?c=' + p.checksum), C.LIMIT.pack);
@@ -371,7 +359,9 @@
                 progress(10 + ++completed / root.packs.length * 50, '正在下载并校验…');
             });
             const get = async p => C.compress(await readCache(db, 'packs', p.checksum), true);
-            await parse(root.packs, get, new Restore(true), root.entryCount);
+            // 一遍语义：下载阶段已完成全部分片 sha256 校验，结构/记录问题在应用中途
+            // 爆出后直接重试即可（云端无损、重试只走本地缓存），不再预跑一遍全量
+            // validateOnly 白费一遍解压+解析。冻结标记 + 写屏障仍防其他标签页并发写。
             const epoch = crypto.randomUUID();
             localStorage.setItem(K.active, epoch); localStorage.setItem(K.restoreEpoch, epoch);
             await P.flush();
@@ -381,8 +371,8 @@
                 finally { app.close(); }
             }
             const mark = await P.dirty();
-            progress(75, '正在应用云端数据…');
-            await parse(root.packs, get, new Restore(false), root.entryCount);
+            progress(55, '正在应用云端数据…');
+            await parse(root.packs, get, new Restore(), root.entryCount);
             await P.acknowledge(mark);
             // 恢复后本地与云端一致：预写 committed 记忆，首轮自动保存零请求。
             const tx = db.transaction(['sources', 'state'], 'readwrite');
