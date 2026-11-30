@@ -405,6 +405,8 @@ async function handleDeploy(request, origin) {
   const accountId = acc.result[0].id;
 
   let projectNameFinal = projectName;
+  // fresh：项目是本次请求新建的（POST 成功或换后缀重试成功）；probe 到的存量项目为 false。
+  let fresh = true;
   let project = await cfApi(token, `/accounts/${accountId}/pages/projects`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: projectNameFinal, production_branch: 'main' }),
@@ -431,6 +433,7 @@ async function handleDeploy(request, origin) {
         project = created;
       } else {
         project = probe;
+        fresh = false;
       }
     } else {
       return json({ ok: false, error: '创建项目失败：' + msg }, 200, origin);
@@ -460,13 +463,20 @@ async function handleDeploy(request, origin) {
     return json({ ok: true, url: `https://${deployDomain}`, projectName: projectNameFinal, subdomain: deployDomain, mode }, 200, origin);
   };
 
+  // 存量项目（部署页对已存在项目重跑）：只重新上传文件，不 PATCH 配置也不建桶——
+  // 部署器常量指向共享桶 rphub，对自建桶项目（如 zhao/zhaox）重绑会把 RP_SYNC_R2
+  // 指到错误桶上。密码与绑定保持用户已设值，与 /api/update 语义一致。
+  if (!fresh) return finish('update');
+
   const r2Detect = await cfApi(token, `/accounts/${accountId}/r2/buckets/${R2_NAME}`);
   const r2Exists = r2Detect.ok;
 
-  // 已有项目（部署页对存量项目重跑）：只重新上传文件，不 PATCH 配置——
-  // 部署器常量指向共享桶 rphub，重绑会把自建桶项目（如 zhao/zhaox）的
-  // RP_SYNC_R2 指到错误桶上。密码与绑定保持用户已设值，与 /api/update 语义一致。
-  if (r2Exists) return finish('update');
+  if (r2Exists) {
+    // 新建项目 + 共享桶已在：跳过建桶，但仍必须写入密码与绑定。
+    const patched = await applyConfig();
+    if (!patched.ok) return json({ ok: false, error: '配置绑定失败：' + cfErrorText(patched.errors) }, 200, origin);
+    return finish('full');
+  }
 
   const dep1 = await uploadDeployment(token, accountId, projectNameFinal, files.workerBytes, files.assetFiles);
   if (dep1.error) return json({ ok: false, error: dep1.error }, 200, origin);

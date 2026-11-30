@@ -188,6 +188,9 @@
         if (!window.RPHubExternal || RPHubExternal.version !== 2) throw C.fail('作者适配接口未就绪。');
         const flushed = await RPHubExternal.flush();
         if (flushed?.ok !== true) throw C.fail(flushed?.reason || '作者数据未确认保存。');
+        // 图片任务最长可跑 5 分钟：生成中的图片会把 flush 拖住，明说等待原因，
+        // 避免"正在自动上传"卡在 5% 的假死观感。
+        if (document.querySelector('.generated-image-card.is-generating')) progress(5, '等待图片生成完成…');
         await window.RPH_MAGIC_FLUSH_IMAGES?.(); await P.flush();
         const snapshot = await buildSnapshot();
         const db = await cache();

@@ -292,19 +292,33 @@ async function deploy(body, ip, path = '/api/deploy', mockInit) {
   ok(!!byContent, 'core.js 内容与仓库一致');
 }
 
-// ---------- 2. 更新模式（R2 桶已存在）----------
+// ---------- 2. 新建项目 + 共享桶已存在：跳过建桶但仍写密码与绑定 ----------
 {
-  calls = []; saved = {}; mock = { r2Exists: true }; uploaded = new Set();
-  const req = new Request('http://deployer.local/api/deploy', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': 'ip-update' },
-    body: JSON.stringify({ token: TOKEN, password: PASSWORD, projectName: 'test2' }),
-  });
-  const res = await worker.fetch(req);
-  const data = await res.json();
-  ok(data.ok === true && data.mode === 'update', '更新模式 ok', JSON.stringify(data));
-  ok(saved.deployCalls === 1, '更新模式只部署一次', String(saved.deployCalls));
-  ok(!saved.bucketBody, '更新模式不创建存储桶');
-    ok(!saved.patches, '更新模式不改配置（密码保持用户已设值）');
+  const { data } = await deploy({ token: TOKEN, password: PASSWORD, projectName: 'test2' }, 'ip-update', '/api/deploy', { r2Exists: true });
+  ok(data.ok === true && data.mode === 'full', '新建+共享桶已存在：mode=full', JSON.stringify(data));
+  ok(saved.deployCalls === 1, '新建+共享桶：只部署一次', String(saved.deployCalls));
+  ok(!saved.bucketBody, '新建+共享桶：不创建存储桶');
+  ok(saved.patches && saved.patches.length === 1, '新建项目必须 PATCH 密码与绑定');
+  const pc = saved.patches[0].deployment_configs.production;
+  ok(pc.env_vars.RP_SYNC_PASSWORD.value === PASSWORD && pc.r2_buckets.RP_SYNC_R2.name === 'rphub', 'PATCH 形状正确');
+}
+
+// ---------- 2b. 存量项目 + 共享桶已存在：零 PATCH 零建桶 ----------
+{
+  const { data } = await deploy({ token: TOKEN, password: PASSWORD, projectName: 'mod-exist' }, 'ip-update2', '/api/deploy', { projectConflict: true, r2Exists: true });
+  ok(data.ok === true && data.mode === 'update', '存量+共享桶：mode=update', JSON.stringify(data));
+  ok(saved.deployCalls === 1, '存量+共享桶：只部署一次', String(saved.deployCalls));
+  ok(!saved.bucketBody, '存量+共享桶：不创建存储桶');
+  ok(!saved.patches, '存量+共享桶：不改配置（密码保持用户已设值）');
+}
+
+// ---------- 2c. 存量项目 + 共享桶缺失：不建桶不 PATCH（自建桶项目重跑不被重绑） ----------
+{
+  const { data } = await deploy({ token: TOKEN, password: PASSWORD, projectName: 'mod-exist2' }, 'ip-update3', '/api/deploy', { projectConflict: true });
+  ok(data.ok === true && data.mode === 'update', '存量+无共享桶：mode=update', JSON.stringify(data));
+  ok(saved.deployCalls === 1, '存量+无共享桶：只部署一次', String(saved.deployCalls));
+  ok(!calls.some(c => c.method === 'POST' && c.short.endsWith('/r2/buckets')), '存量+无共享桶：不建桶');
+  ok(!saved.patches, '存量+无共享桶：不改配置（RP_SYNC_R2 保持指向自建桶）');
 }
 
 // ---------- 3. R2 未开通（完整模式建桶失败）----------
