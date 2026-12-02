@@ -49,19 +49,16 @@
         if (await hash(checksumSource(normalized)) !== normalized.checksum) throw fail('同步清单校验失败。', 409);
         return normalized;
     }
-    async function bounded(message, limit, signal) {
+    async function bounded(message, limit) {
         const reader = message.body?.getReader();
         if (!reader) return new Uint8Array();
         let size = 0;
         const chunks = [];
         const cancel = () => { void reader.cancel().catch(() => {}); };
-        signal?.addEventListener('abort', cancel, { once: true });
         try {
             if (Number(message.headers?.get('content-length')) > limit) throw fail('正文超过大小上限。', 413);
             for (;;) {
-                signal?.throwIfAborted();
                 const { done, value } = await reader.read();
-                signal?.throwIfAborted();
                 if (done) break;
                 size += value.byteLength;
                 if (size > limit) throw fail('正文超过大小上限。', 413);
@@ -73,7 +70,7 @@
             for (const part of chunks) { out.set(part, offset); offset += part.byteLength; }
             return out;
         } catch (error) { cancel(); throw error; }
-        finally { signal?.removeEventListener('abort', cancel); reader.releaseLock(); }
+        finally { reader.releaseLock(); }
     }
     async function pool(items, count, fn) {
         const results = new Array(items.length);
@@ -91,5 +88,5 @@
         const body = new Blob([bytes]).stream().pipeThrough(decode ? new DecompressionStream('gzip') : new CompressionStream('gzip'));
         return bounded({ body }, decode ? LIMIT.raw : LIMIT.pack);
     }
-    root.RPCore = Object.freeze({ FORMAT, LIMIT, STORES, KEYS, appKey, excluded, fail, hash, checksumSource, canonical, normalizeManifest, validateManifest, bounded, pool, compress, encoder });
+    root.RPCore = Object.freeze({ FORMAT, LIMIT, STORES, KEYS, appKey, excluded, fail, hash, checksumSource, canonical, validateManifest, bounded, pool, compress, encoder });
 })(globalThis);

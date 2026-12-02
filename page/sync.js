@@ -435,7 +435,7 @@
     function autoTick() {
         clearTimeout(autoTimer);
         const now = performance.now(), elapsed = now - lastActive;
-        if (document.visibilityState !== 'hidden' && elapsed >= 0 && elapsed < 35000 && !running) remaining -= elapsed;
+        if (document.visibilityState !== 'hidden' && elapsed < 35000 && !running) remaining -= elapsed;
         lastActive = now;
         if (enabled() && remaining <= 0 && document.visibilityState !== 'hidden' && !running) operate('push', true).catch(() => {});
         syncAutoSaveUi();

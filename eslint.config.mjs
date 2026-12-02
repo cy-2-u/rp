@@ -33,7 +33,7 @@ const client = {
     IDBCursor: 'readonly', IDBTransaction: 'readonly', IDBKeyRange: 'readonly',
     Storage: 'readonly', MutationObserver: 'readonly', IntersectionObserver: 'readonly',
     requestAnimationFrame: 'readonly', queueMicrotask: 'readonly',
-    createImageBitmap: 'readonly', confirm: 'readonly', Option: 'readonly',
+    createImageBitmap: 'readonly', confirm: 'readonly',
     RPCore: 'readonly', RPClient: 'readonly', RPSync: 'readonly',
     RPHubExternal: 'readonly', RPH_SYNC_TRACKER: 'readonly',
     RPH_R2_OPEN_SYNC: 'readonly', RPH_MAGIC_FLUSH_IMAGES: 'readonly',

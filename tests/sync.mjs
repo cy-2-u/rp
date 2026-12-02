@@ -41,5 +41,21 @@ tx = db.transaction('store', 'readwrite'); tx.objectStore('store').put(long, 'lo
 const longNext = await w.RPSync.prepare();
 const longKnown = new Set(longFirst.packs.map(p => p.checksum));
 assert.equal(longNext.packs.filter(p => !longKnown.has(p.checksum)).length, 1, 'append changes only the final pack');
+// 碰撞回归：prepare 在飞时 operate 必须先等它（sync.js operate 的 if (preparing) await preparing），
+// 而不是并发跑上传路径的 buildSnapshot——并发会读到旧快照状态，把受影响桶重压一遍（计数变 2）。
+{
+    let compressions = 0;
+    const OriginalCS = w.CompressionStream;
+    w.CompressionStream = class extends OriginalCS { constructor(...args) { super(...args); compressions++; } };
+    w.RPHubExternal = { version: 2, flush: async () => ({ ok: true }) };
+    tx = db.transaction('store', 'readwrite'); tx.objectStore('store').put({ text: 'late' }, 'key-late'); await P.txDone(tx);
+    const inFlight = w.RPSync.prepare();
+    await w.RPSync.operate('push');
+    assert.equal(w.RPSync.getState().text, '上传完成', 'operate 等待在飞准备后完成上传');
+    assert.equal(compressions, 1, '等待语义只压一次：并发读旧状态会重压受影响桶');
+    await inFlight;
+    w.CompressionStream = OriginalCS;
+    delete w.RPHubExternal;
+}
 cacheDb.close(); db.close(); dom.window.close();
-console.log(JSON.stringify({ test: 'sync', count, packs: first.packs.length, preparedWallMs: Math.round(preparedMs), result: 'full preparation, stability, single-bucket delta and cached checksums passed' }));
+console.log(JSON.stringify({ test: 'sync', count, packs: first.packs.length, preparedWallMs: Math.round(preparedMs), result: 'full preparation, stability, single-bucket delta, cached checksums and operate-waits-for-prepare passed' }));

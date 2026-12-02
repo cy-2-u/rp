@@ -30,5 +30,25 @@ await task.promise; assert.equal(generated, 1); assert.ok(task.job.imageUrl.incl
 await hooks.get('character-deleted')('char');
 tx = db.transaction('store', 'readonly'); r = tx.objectStore('store').get('rp_hub_image_renders_char');
 list = await w.RPClient.txDone(tx, () => r.result); assert.equal(list, undefined);
+// flush 阻塞语义：在飞生图任务把 RPH_MAGIC_FLUSH_IMAGES 拖住到完成——sync.js 上传路径
+// 依赖这一点保证图片记录先于快照落盘。
+{
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const realFetch = w.fetch;
+    w.fetch = async () => { await gate; return realFetch(); };
+    const slow = hooks.get('image-request')({ ...input, characterId: 'char2', autoImageGen: true });
+    const flushing = w.RPH_MAGIC_FLUSH_IMAGES();
+    let settled = false;
+    void flushing.then(() => { settled = true; });
+    await Promise.resolve();
+    assert.equal(settled, false, '在飞任务未完成时 flush 不得放行');
+    release();
+    await flushing;
+    assert.equal(settled, true, '任务完成后 flush 放行');
+    await slow.promise;
+    assert.equal(slow.job.status, 'done');
+    w.fetch = realFetch;
+}
 db.close(); w.close();
-console.log('images: disabled generation, fixed records, existing image retention and character cleanup passed');
+console.log('images: disabled generation, fixed records, existing image retention, character cleanup and in-flight flush blocking passed');

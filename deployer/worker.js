@@ -379,10 +379,11 @@ async function pollDeployment(token, accountId, projectName, depId) {
 const RATE = new Map();
 function rateLimited(ip) {
   const now = Date.now();
+  // 超限时只清过期条目：整表清空会把正在限流中的合法 IP 一并归零。
+  if (RATE.size > 10000) for (const [k, v] of RATE) if (now - v.start > 60000) RATE.delete(k);
   const rec = RATE.get(ip);
   if (!rec || now - rec.start > 60000) { RATE.set(ip, { start: now, n: 1 }); return false; }
   rec.n += 1;
-  if (RATE.size > 10000) RATE.clear();
   return rec.n > 10;
 }
 

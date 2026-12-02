@@ -56,7 +56,8 @@
         const source = new URL(input.requestUrl, location.href), descriptor = E.describeCard(input.card);
         if (!descriptor || retired.has(input.characterId)) return publish(task, { status: 'done', suppressed: true });
         const prompt = (source.searchParams.get('tag') || '').trim();
-        const record = { storyScopeId: input.storyScopeId || 'main', messageId: String(input.message?.id || ''), messageIndex: descriptor.messageIndex, contentHash: hash(input.message?.content || prompt), occurrenceIndex: descriptor.occurrenceIndex, prompt, promptHash: hash(prompt), paramsSnapshot: {}, imageKey: '' };
+        // contentHash 只在旧记录里出现（recordKey 读端保留兼容）；新记录的键由 messageId/messageIndex 唯一确定。
+        const record = { storyScopeId: input.storyScopeId || 'main', messageId: String(input.message?.id || ''), messageIndex: descriptor.messageIndex, occurrenceIndex: descriptor.occurrenceIndex, prompt, promptHash: hash(prompt), paramsSnapshot: {}, imageKey: '' };
         record.key = recordKey(record);
         const list = await records(input.characterId);
         const previous = list.find(item => recordKey(item) === record.key) || (input.fresh ? list.findLast(item => (item.storyScopeId || 'main') === record.storyScopeId && (record.messageId ? item.messageId === record.messageId : item.messageIndex === record.messageIndex) && item.occurrenceIndex === record.occurrenceIndex) : null);
