@@ -35,8 +35,14 @@ body{
 /* ---------- 桌面壁纸 ---------- */
 .wall{
   position:fixed; inset:0; z-index:-1;
-  background:linear-gradient(180deg, #1d1f27 0%, #272a36 60%, #2b2e3b 100%);
+  background:
+    radial-gradient(90rem 60rem at 85% 115%, rgba(255,159,64,.55), transparent 60%),
+    radial-gradient(80rem 55rem at -10% 110%, rgba(255,88,110,.42), transparent 55%),
+    radial-gradient(120rem 80rem at 55% -20%, #2f5fd0, transparent 65%),
+    linear-gradient(165deg, #171a33 0%, #2c2454 48%, #6d3f68 100%);
+  animation:drift 80s ease-in-out infinite alternate;
 }
+@keyframes drift{from{filter:hue-rotate(0deg) saturate(1)}to{filter:hue-rotate(16deg) saturate(1.1)}}
 @media (prefers-reduced-motion: reduce){ .wall{animation:none} }
 
 /* ---------- 悬浮时钟 ---------- */
