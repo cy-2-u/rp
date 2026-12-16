@@ -4,7 +4,7 @@
     const P = RPClient, C = RPCore, K = C.KEYS;
     const DB = 'RPHubSyncNext', VERSION = 1;
     let running = null, preparing = null, prepareTimer, autoTimer, activated = false, lastActive = performance.now(), remaining = 0;
-    const ui = { busy: false, automatic: false, progress: 0, text: '请选择同步方向。' };
+    const ui = { busy: false, automatic: false, progress: 0, text: '请选择上传或恢复。' };
     const pause = () => new Promise(resolve => setTimeout(resolve, 0));
     // 后台准备以约 43% 占空比运行（工作 6ms → 让出 8ms），上传路径不节流。
     let lowDuty = false, dutyUntil = 0;
@@ -1111,7 +1111,7 @@
                     <button type="button" class="rp-sync-action-button" data-action="pull">从云端恢复</button>
                     <button type="button" class="rp-sync-action-button" data-action="rebuild">重建本地索引</button>
                 </div>
-                <p class="rp-sync-modal__hint">上传：本机数据覆盖云端 · 恢复：云端数据覆盖本机</p>
+                <p class="rp-sync-modal__hint">上传以本机为准，恢复以云端为准</p>
                 <section class="rp-sync-auto-save" aria-label="自动保存">
                     <div class="rp-sync-auto-save__row">
                         <label class="rp-sync-auto-save__toggle"><input type="checkbox" data-action="auto-save-toggle"><span>自动保存</span></label>
@@ -1168,13 +1168,13 @@
             catch { /* 状态探测失败不阻塞恢复入口 */ }
             if (confirm('从云端恢复会替换本地数据' + local + '，继续吗？')) location.replace('/sync-restore');
         });
-        rebuildButton.addEventListener('click', () => { if (!running && confirm('重建会完整读取本地数据重建索引，不会上传或覆盖云端。继续吗？')) operate('rebuild').catch(() => {}); });
+        rebuildButton.addEventListener('click', () => { if (!running && confirm('重建只读取本地数据，不会上传或覆盖云端。继续吗？')) operate('rebuild').catch(() => {}); });
         renderLastSync();
         syncAutoSaveUi();
     }
     function openSyncPanel() {
         ensureModal();
-        if (!running) { progress(0, '请选择同步方向。'); modalRoot.classList.remove('is-busy'); modalRoot.classList.remove('is-error'); }
+        if (!running) { progress(0, '请选择上传或恢复。'); modalRoot.classList.remove('is-busy'); modalRoot.classList.remove('is-error'); }
         if (rebuildButton) rebuildButton.style.display = 'none';
         renderLastSync();
         syncAutoSaveUi();
@@ -1220,11 +1220,11 @@
                 <div class="rp-sync-modal__backdrop"></div>
                 <form class="rp-sync-modal__panel">
                     <div class="rp-sync-modal__header">
-                        <div><div class="rp-sync-modal__eyebrow">云端访问</div><h3 class="rp-sync-modal__title">同步密码</h3></div>
+                        <div><div class="rp-sync-modal__eyebrow">云端访问</div><h3 class="rp-sync-modal__title">访问密码</h3></div>
                         <button type="button" class="rp-sync-modal__close" aria-label="关闭">×</button>
                     </div>
                     <p class="rp-sync-modal__intro">请输入访问密码。</p>
-                    <label class="rp-sync-password-field"><span>密码</span><input type="password" autocomplete="current-password" placeholder="请输入同步密码"></label>
+                    <label class="rp-sync-password-field"><span>访问密码</span><input type="password" autocomplete="current-password" placeholder="请输入访问密码"></label>
                     <p class="rp-sync-password-status" aria-live="polite"></p>
                     <div class="rp-sync-modal__actions"><button type="submit" class="rp-sync-modal__button is-primary">继续</button></div>
                 </form>
@@ -1238,7 +1238,7 @@
                 event.preventDefault();
                 if (checkingPassword) return;
                 const value = passwordInput.value;
-                if (!value) { passwordStatus.textContent = '请输入同步密码。'; passwordInput.focus(); return; }
+                if (!value) { passwordStatus.textContent = '请输入访问密码。'; passwordInput.focus(); return; }
                 checkingPassword = true;
                 passwordSubmitButton.disabled = true;
                 passwordStatus.textContent = '验证中…';
@@ -1309,7 +1309,7 @@
                     <p class="rp-sync-lock__error" aria-live="polite"></p>
                     <button type="submit" class="rp-sync-lock__submit"><span class="rp-sync-lock__spinner"></span><span>解锁</span></button>
                 </form>
-                <p class="rp-sync-lock__foot">密码仅保存在本机浏览器，用于同步与图片管理</p>
+                <p class="rp-sync-lock__foot">密码仅保存在本机浏览器，同步与图片管理共用</p>
             </div>
         `;
         lockIntro = overlay.querySelector('.rp-sync-lock__intro');
@@ -1344,7 +1344,7 @@
         ensureModal();
         try {
             const auth = await post({ action: 'auth-status' });
-            if (auth.authRequired && !auth.authenticated) { openAccessGate('此站点已开启访问密码。'); return; }
+            if (auth.authRequired && !auth.authenticated) { openAccessGate('该站点已设置访问密码。'); return; }
         } catch {
             if (P.restorePage) { modalRoot.classList.add('is-open', 'is-error'); progress(0, '网络不可用，请刷新重试。'); return; }
         }

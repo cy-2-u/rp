@@ -331,7 +331,7 @@ input:focus{border-color:var(--blue-2); box-shadow:0 0 0 3.5px rgba(59,130,246,.
       </div>
       <div>
         <h1>RP-Hub 魔改版部署</h1>
-        <p>部署到你自己的 Cloudflare 账号 · 免费 · 数据自主 · 全程约 5 分钟</p>
+        <p>在自己的 Cloudflare 账号里免费部署，约 5 分钟完成</p>
       </div>
     </header>
 
@@ -353,7 +353,7 @@ input:focus{border-color:var(--blue-2); box-shadow:0 0 0 3.5px rgba(59,130,246,.
     <!-- 第 1 步：激活 R2 -->
     <section id="step-r2" class="step-panel" hidden>
       <h2 class="panel-title">激活 R2 存储</h2>
-      <p class="lead">聊天记录和生成图片会存在你自己的 R2 里。免费额度 10GB/月，激活时需要绑卡，不超额度不扣费。</p>
+      <p class="lead">聊天记录和生成图片存在你自己的 R2 里，激活时需要绑卡。</p>
       <div class="tut">
         <ol>
           <li>
@@ -364,7 +364,7 @@ input:focus{border-color:var(--blue-2); box-shadow:0 0 0 3.5px rgba(59,130,246,.
             绑卡激活（Apple Pay / PayPal / 银行卡均可）：绑自己的卡，或用 Q 群精华里的卡；账单地址可用 <a href="https://addressgen.top/zh" target="_blank" rel="noopener">addressgen.top/zh</a> 生成。
             <div class="shot"><img src="img/r2-card.png" alt="激活 R2 绑卡页" loading="lazy" onerror="this.parentNode.classList.add('gone')"></div>
           </li>
-          <li>免费额度 10GB 存储/月，超出后每 1GB 约 0.1 元/月，不超不扣费。</li>
+          <li>免费额度 10GB/月，超出后每 1GB 约 0.1 元/月，不超额不扣费。</li>
         </ol>
       </div>
       <div class="step-foot">
@@ -376,7 +376,7 @@ input:focus{border-color:var(--blue-2); box-shadow:0 0 0 3.5px rgba(59,130,246,.
     <!-- 第 2 步：创建令牌 -->
     <section id="step-token" class="step-panel" hidden>
       <h2 class="panel-title">创建 API 令牌</h2>
-      <p class="lead">部署器用这个令牌在你的 Cloudflare 账号里创建 Pages 项目并绑定 R2。令牌只发送给部署器、不存云端；页面仅在本机浏览器记住，方便下次更新。</p>
+      <p class="lead">部署器用它在你的 Cloudflare 账号里创建 Pages 项目并绑定 R2。</p>
       <div class="tut">
         <ol>
           <li>
@@ -435,7 +435,7 @@ input:focus{border-color:var(--blue-2); box-shadow:0 0 0 3.5px rgba(59,130,246,.
         <label class="fld">
           <span class="lbl">访问密码 <span class="opt">可选</span></span>
           <input id="password" type="password" placeholder="留空会自动生成一个随机密码" autocomplete="new-password">
-          <p class="hint">打开站点时输入的密码，同步与图片管理共用。已部署过的项目重跑不会修改原密码。</p>
+          <p class="hint">打开站点时输入，同步与图片管理共用；已部署过的项目重跑不会修改原密码。</p>
         </label>
         <label class="fld">
           <span class="lbl">项目名</span>
@@ -443,7 +443,7 @@ input:focus{border-color:var(--blue-2); box-shadow:0 0 0 3.5px rgba(59,130,246,.
           <p class="hint">网址会以它开头：<code>项目名.pages.dev</code>；重名会自动加后缀。</p>
         </label>
         <button id="deploy" class="btn btn-primary btn-lg" type="button">一键部署</button>
-        <p class="note">令牌只发送给部署器、不存云端；仅保存在本机浏览器 localStorage。首次部署通常需要 1–2 分钟。</p>
+        <p class="note">令牌只发给部署器、不存云端；本机浏览器会记住它，方便下次更新。</p>
         <div id="err" class="err" hidden></div>
         <div class="more">
           <button type="button" id="toggleProjects" class="link">已经部署过？读取我的项目 →</button>
@@ -475,7 +475,7 @@ input:focus{border-color:var(--blue-2); box-shadow:0 0 0 3.5px rgba(59,130,246,.
           <button class="copy" data-copy="pwd" aria-label="拷贝密码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/></svg></button>
         </div>
         <p class="pwd-note" id="pwdNote" hidden></p>
-        <p class="note">网址就是你的 RP-Hub 站点地址，浏览器直接打开即可；密码是站点访问密码，首次打开站点时输入一次（同步与图片管理共用），不是填进站内的同步设置。</p>
+        <p class="note">打开网址即可访问站点，首次进入时输入访问密码（同步与图片管理共用）。</p>
         <div class="btnrow">
           <a id="open" class="btn btn-primary" href="#" target="_blank" rel="noopener">打开站点</a>
           <button type="button" class="btn btn-ghost" id="backToForm">返回部署页</button>

@@ -15,7 +15,7 @@
     const originalUrl = imageKey => '/image/api/image?key=' + encodeURIComponent(imageKey);
     async function request(path, options = {}) {
         const response = await fetch('/image/api/' + path, { ...options, headers: { 'x-rp-sync-password': localStorage.getItem(key) || '', ...options.headers } });
-        if (response.status === 401) { showAuth('请输入同步密码。'); throw Object.assign(new Error('请输入同步密码。'), { status: 401 }); }
+        if (response.status === 401) { showAuth('请输入访问密码。'); throw Object.assign(new Error('请输入访问密码。'), { status: 401 }); }
         if (!response.ok) {
             let message = '';
             try { message = (await response.clone().json())?.error || ''; } catch { /* 非 JSON 响应 */ }
