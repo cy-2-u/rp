@@ -161,7 +161,6 @@ button{font-family:inherit}
 }
 .shot.gone{display:none}
 .step-foot{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:20px}
-.step-foot .spacer{flex:1}
 
 /* ---------- 按钮 ---------- */
 .btn{
@@ -377,7 +376,7 @@ input:focus{border-color:var(--blue-2); box-shadow:0 0 0 3.5px rgba(59,130,246,.
     <!-- 第 2 步：创建令牌 -->
     <section id="step-token" class="step-panel" hidden>
       <h2 class="panel-title">创建 API 令牌</h2>
-      <p class="lead">部署器用这个令牌在你的 Cloudflare 账号里创建 Pages 项目并绑定 R2。令牌只在部署时使用一次，不存储、不回显。</p>
+      <p class="lead">部署器用这个令牌在你的 Cloudflare 账号里创建 Pages 项目并绑定 R2。令牌只随请求发送给部署器，不写入浏览器存储、不回显。</p>
       <div class="tut">
         <ol>
           <li>
@@ -444,7 +443,7 @@ input:focus{border-color:var(--blue-2); box-shadow:0 0 0 3.5px rgba(59,130,246,.
           <p class="hint">网址会以它开头：<code>项目名.pages.dev</code>；重名会自动加后缀。</p>
         </label>
         <button id="deploy" class="btn btn-primary btn-lg" type="button">一键部署</button>
-        <p class="note">令牌仅在本次部署请求中使用，不存储不回显；首次部署通常需要 1–2 分钟。</p>
+        <p class="note">令牌只随本次请求发送给部署器，不写入浏览器存储、不回显；首次部署通常需要 1–2 分钟。</p>
         <div id="err" class="err" hidden></div>
         <div class="more">
           <button type="button" id="toggleProjects" class="link">已经部署过？读取我的项目 →</button>
@@ -489,9 +488,11 @@ input:focus{border-color:var(--blue-2); box-shadow:0 0 0 3.5px rgba(59,130,246,.
 <script>
 'use strict';
 // 部署你的 Worker 后，把地址填到这里，例如 'https://rp-deploy.xxx.workers.dev'
-// 也可以临时用 ?worker=https://... 覆盖（便于测试）
+// 仅本地调试允许 ?worker=https://... 覆盖，避免公开页面被链接诱导把令牌发到第三方地址
 const DEFAULT_WORKER = 'https://x.zhaoyang.de5.net';
-const WORKER = (new URLSearchParams(location.search).get('worker') || DEFAULT_WORKER).replace(/\/+$/, '');
+const queryWorker = new URLSearchParams(location.search).get('worker');
+const localDebug = location.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+const WORKER = (localDebug && queryWorker ? queryWorker : DEFAULT_WORKER).replace(/\/+$/, '');
 
 const $ = id => document.getElementById(id);
 const views = { form: $('view-form'), progress: $('view-progress'), done: $('view-done') };
@@ -579,14 +580,14 @@ document.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('cl
   btn.classList.add('ok'); setTimeout(() => btn.classList.remove('ok'), 1200);
 }));
 
-/* 表单记忆：令牌/密码/项目名只保存在本机 localStorage，不上传不同步 */
+/* 表单记忆：只记住项目名，令牌与密码不落盘 */
 const FORM_MEMORY_KEY = 'rp_deploy_form_v1';
 const LAST_DEPLOY_KEY = 'rp_last_deploy_v1';
 function readFormMemory() {
   try { return JSON.parse(localStorage.getItem(FORM_MEMORY_KEY) || '{}') || {}; } catch (_) { return {}; }
 }
 function writeFormMemory(form) {
-  try { localStorage.setItem(FORM_MEMORY_KEY, JSON.stringify(form)); } catch (_) { }
+  try { localStorage.setItem(FORM_MEMORY_KEY, JSON.stringify({ projectName: form.projectName || '' })); } catch (_) { }
 }
 function readLastDeploy() {
   try { const v = JSON.parse(localStorage.getItem(LAST_DEPLOY_KEY) || 'null'); return v && v.url ? v : null; } catch (_) { return null; }
@@ -612,11 +613,10 @@ function renderLastDeploy() {
 
 {
   const saved = readFormMemory();
-  if (saved.token) $('token').value = saved.token;
-  if (saved.password) $('password').value = saved.password;
+  if (saved.token || saved.password) writeFormMemory({ projectName: saved.projectName || '' });
   if (saved.projectName) $('projectName').value = saved.projectName;
   renderLastDeploy();
-  showStep(saved.token ? 'deploy' : 'r2');
+  showStep(saved.projectName ? 'deploy' : 'r2');
 }
 
 function postWorker(path, body){
@@ -633,7 +633,6 @@ function postWorker(path, body){
 }
 
 async function runAction(request, opts){
-  if (!WORKER){ showError('部署服务未配置。'); return; }
   $('err').hidden = true;
   showView('progress'); startSteps();
   try {
@@ -651,7 +650,7 @@ async function runAction(request, opts){
   }
 }
 
-function finish(data, opts){
+function finish(data, opts = {}){
   const applied = data.passwordApplied === true;
   const pwd = applied ? (data.password || opts.password || '') : '';
   $('url').textContent = data.url;
@@ -683,7 +682,7 @@ $('deploy').addEventListener('click', () => {
   $('err').hidden = true;
   if (!token){ showError('请填写访问令牌。', 'TOKEN'); $('token').focus(); return; }
   if (!projectName){ showError('请填写项目名。'); $('projectName').focus(); return; }
-  writeFormMemory({ token, password, projectName });
+  writeFormMemory({ projectName });
   runAction(() => postWorker('/api/deploy', { token, password, projectName }), { password });
 });
 
@@ -695,7 +694,7 @@ $('lastUpdate').addEventListener('click', () => {
   if (!last) return;
   if (!token){ showError('更新需要访问令牌，请先填写访问令牌。', 'TOKEN'); $('token').focus(); return; }
   if (updating) return;
-  writeFormMemory({ token, password: $('password').value, projectName: $('projectName').value.trim() });
+  writeFormMemory({ projectName: $('projectName').value.trim() });
   const name = last.projectName || last.url.replace(/^https?:\/\//, '').split('.')[0];
   runUpdate(name, token);
 });
@@ -718,8 +717,7 @@ async function loadProjects(){
   const token = $('token').value.trim();
   $('err').hidden = true;
   if (!token){ showError('请先填写访问令牌。', 'TOKEN'); return; }
-  if (!WORKER){ showError('部署服务未配置。'); return; }
-  writeFormMemory({ token, password: $('password').value, projectName: $('projectName').value.trim() });
+  writeFormMemory({ projectName: $('projectName').value.trim() });
   $('proj-refresh').disabled = true;
   const list = $('proj-list');
   list.replaceChildren(Object.assign(document.createElement('li'), { className: 'proj-empty', textContent: '正在读取项目…' }));
@@ -816,7 +814,7 @@ async function runUpdate(name, token){
     const data = await postWorker('/api/update', { token, projectName: name });
     if (data && data.ok){
       stopSteps();
-      finish({ ...data, mode: 'update' }, { update: true });
+      finish({ ...data, mode: 'update' });
     } else {
       stopSteps(); showView('form');
       showError((data && data.error) || '更新失败，请稍后再试。', data && data.code);

@@ -8,10 +8,15 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const workerSrc = readFileSync(join(here, 'worker.js'), 'utf8');
 const worker = (await import('data:text/javascript;base64,' + Buffer.from(workerSrc).toString('base64'))).default;
-// 部署器内部的重试/轮询等待只影响真实网络节奏；离线流程测试把计时器
-// 压到 0，避免每个失败分支都真等 1.5–2 秒。
+// 部署器内部的重试/轮询等待只影响真实网络节奏；离线流程测试用假时钟把等待
+// 压到 0，并同步推进 Date.now，避免轮询截止时间仍按真实 30 秒空转。
 const realSetTimeout = globalThis.setTimeout;
-globalThis.setTimeout = (fn, _ms, ...args) => realSetTimeout(fn, 0, ...args);
+let fakeNow = Date.now();
+Date.now = () => fakeNow;
+globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(() => {
+  fakeNow += Math.max(0, Number(ms) || 0);
+  fn(...args);
+}, 0);
 
 const pageDir = join(here, '..', 'page');
 // docs/index.html 是部署器前端页（仓库 Pages 站点）；本地缺该文件时跳过对应 UI 断言而非崩掉

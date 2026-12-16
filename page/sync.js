@@ -149,10 +149,15 @@
                             const byBucket = new Map();
                             for (const key of keys) { const b = bucketFor(key), list = byBucket.get(b); list ? list.push(key) : byBucket.set(b, [key]); }
                             // 清空记账不带键：非全量 clear 时旧桶源也要纳入，空桶才会被删除而非残留。
+                            // 桶集合取并集后再按当前键填充，避免旧桶的空列表覆盖同桶新写入的键。
                             const bucketPrefix = 'bucket:' + dbName + '/' + def.name + '/';
-                            const affected = full || item.clear
-                                ? new Map([...byBucket, ...full ? [] : [...sources.keys()].filter(id => id.startsWith(bucketPrefix)).map(id => [Number(id.slice(bucketPrefix.length)), []])])
-                                : new Map([...new Set([...item.keys.values()].map(bucketFor))].map(b => [b, byBucket.get(b) || []]));
+                            const buckets = full || item.clear
+                                ? new Set([
+                                    ...byBucket.keys(),
+                                    ...(full ? [] : [...sources.keys()].filter(id => id.startsWith(bucketPrefix)).map(id => Number(id.slice(bucketPrefix.length)))),
+                                ])
+                                : new Set([...item.keys.values()].map(bucketFor));
+                            const affected = new Map([...buckets].map(b => [b, byBucket.get(b) || []]));
                             for (const [bucket, selected] of affected) {
                                 const id = bucketPrefix + bucket;
                                 if (selected.length) await replace(id, bucketRows(app, dbName, def.name, selected), order + ':1:' + String(bucket).padStart(2, '0'));
@@ -252,7 +257,8 @@
     }
     class Restore {
         constructor() { this.database = null; this.seen = new Set(); this.local = new Set(); this.count = 0; }
-        async consume(row) {            this.count++;
+        async consume(row) {
+            this.count++;
             const d = this.database;
             if (row.type === 'localStorage') {
                 if (this.seen.size || d || !C.appKey(row.key) || typeof row.value !== 'string' || this.local.has(row.key)) throw C.fail('本地设置记录无效。');

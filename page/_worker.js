@@ -165,7 +165,10 @@ async function commit(bucket, incoming) {
             cursor = page.truncated ? page.cursor : null;
         } while (cursor);
     }
-    const missing = changed.filter(p => stored.get(p.checksum)?.size !== p.length).map(p => p.checksum);
+    const missing = changed.filter(p => {
+        const old = stored.get(p.checksum);
+        return !old || old.size !== p.length || Number(old.customMetadata?.entries) !== p.entries;
+    }).map(p => p.checksum);
     if (missing.length) throw failure('云端缺少分片，请补传。', 409, { missing });
     const written = await bucket.put(ROOT, JSON.stringify(root), { onlyIf: previous.etag ? { etagMatches: previous.etag } : { etagDoesNotMatch: '*' }, httpMetadata: { contentType: 'application/json' } });
     if (!written) throw failure('云端版本已变化，请重新上传。', 409);
@@ -182,6 +185,7 @@ async function sync(request, env, ctx, url) {
         if (body?.action === 'auth-status') return json({ ok: true, authRequired: Boolean(env.RP_SYNC_PASSWORD), authenticated: authorized(request, env) });
         if (!authorized(request, env)) throw failure('Sync password required.', 401);
         const bucket = env.RP_SYNC_R2;
+        if (!bucket) throw failure('未绑定 R2 存储桶（RP_SYNC_R2）。', 503);
         if (body?.action === 'status') return json({ ok: true, manifest: (await current(bucket)).root });
         if (body?.action === 'commit') return commit(bucket, body.manifest);
         if (body?.action === 'sweep') {
@@ -198,6 +202,7 @@ async function sync(request, env, ctx, url) {
     if (url.pathname !== '/api/rp-sync/pack') throw failure('Not found.', 404);
     if (!authorized(request, env)) throw failure('Sync password required.', 401);
     const bucket = env.RP_SYNC_R2;
+    if (!bucket) throw failure('未绑定 R2 存储桶（RP_SYNC_R2）。', 503);
     const checksum = url.searchParams.get(request.method === 'GET' ? 'c' : 'checksum');
     if (!/^[a-f0-9]{64}$/.test(checksum)) throw failure('分片校验码无效。');
     const key = PACKS + checksum + '.bin';
@@ -229,7 +234,7 @@ async function sync(request, env, ctx, url) {
     if (cache) { const copy = response.clone(); const headers = new Headers(copy.headers); headers.set('cache-control', 'public, max-age=31536000, immutable'); background(ctx, cache.put(cacheKey, new Response(copy.body, { headers }))); }
     return response;
 }
-const safeName = name => String(name || '').normalize('NFKC').trim().replace(/[\\/:*?"<>|#%&{}$!`'@+=\s]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 96) || '未命名角色';
+const safeName = name => Array.from(String(name || '').normalize('NFKC').trim().replace(/[\\/:*?"<>|#%&{}$!`'@+=\s]+/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '')).slice(0, 96).join('').replace(/-+$/g, '') || '未命名角色';
 function imageParts(key) {
     if (typeof key !== 'string' || !key.startsWith(IMAGE)) throw failure('图片路径无效。');
     const parts = key.slice(IMAGE.length).split('/');
@@ -261,6 +266,7 @@ async function thumb(request, bucket, key) {
 async function images(request, env, ctx, url) {
     const bucket = env.RP_SYNC_R2;
     if (url.pathname === '/image/api/auth-status') return json({ ok: true, authRequired: Boolean(env.RP_SYNC_PASSWORD), authenticated: authorized(request, env) });
+    if (!bucket) throw failure('未绑定 R2 存储桶（RP_SYNC_R2）。', 503);
     // 图片读取（GET/HEAD）公开直连：拿到链接即拿到图，<img> 原生并发与缓存
     // 生效（v2 同语义）；只有管理端点（library/delete/thumb 上传）要求密码。
     if (url.pathname === '/image/api/image') {

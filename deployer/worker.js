@@ -152,7 +152,7 @@ const DEPLOY_POLL_DEADLINE_MS = 30 * 1000;
 const DEPLOY_POLL_INTERVAL_MS = 1500;
 
 function json(data, status, origin) {
-  const headers = { 'Content-Type': 'application/json; charset=utf-8' };
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
   if (origin) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Vary'] = 'Origin';
@@ -251,13 +251,18 @@ async function resolveAccount(token) {
   return { accountId: acc.result[0].id };
 }
 
-// 自动生成的访问密码：去掉 0/o/1/l/i 等易混淆字符，14 位约 70 bit 熵。
+// 自动生成的访问密码：去掉 0/o/1/l/i 等易混淆字符，31 字符表无重复，14 位约 69 bit 熵。
 function generatePassword() {
   const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
-  const bytes = new Uint8Array(14);
-  crypto.getRandomValues(bytes);
+  const limit = 256 - (256 % alphabet.length);
   let out = '';
-  for (const b of bytes) out += alphabet[b % alphabet.length];
+  while (out.length < 14) {
+    const bytes = new Uint8Array(14);
+    crypto.getRandomValues(bytes);
+    for (const b of bytes) {
+      if (b < limit && out.length < 14) out += alphabet[b % alphabet.length];
+    }
+  }
   return out;
 }
 
@@ -491,7 +496,7 @@ async function handleDeploy(request, origin) {
       } else {
         let retried = null;
         for (let attempt = 0; attempt < 3 && !retried; attempt++) {
-          projectNameFinal = (projectName + '-' + randomSuffix(4)).slice(0, 30);
+          projectNameFinal = projectName.slice(0, 25).replace(/-+$/g, '') + '-' + randomSuffix(4);
           const retry = await cfApi(token, `/accounts/${accountId}/pages/projects`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name: projectNameFinal, production_branch: 'main' }),

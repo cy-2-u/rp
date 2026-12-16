@@ -104,8 +104,7 @@
     async function uploadAdminThumb(key, img) {
         if (!img.complete || !img.naturalWidth) return;
         const blob = await thumbBlobFromImage(img);
-        const response = await request('thumb?key=' + encodeURIComponent(key), { method: 'PUT', headers: { 'content-type': 'image/webp' }, body: blob });
-        if (!response.ok) throw new Error('缩略图上传失败');
+        await request('thumb?key=' + encodeURIComponent(key), { method: 'PUT', headers: { 'content-type': 'image/webp' }, body: blob });
         img.removeAttribute('data-needs-thumb');
         img.src = thumbUrl(key);
     }

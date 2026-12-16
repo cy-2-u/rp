@@ -112,9 +112,17 @@ const afterRestore = calls;
     await w3.RPClient.txDone(warmTx);
     w3.eval(await readFile(new URL('../page/sync.js', import.meta.url), 'utf8'));
     await w3.RPSync.operate('push');
+    // 找一个与旧键 profile 同桶的新键：clear 后同桶重写必须保留新键（旧实现用旧桶空列表覆盖新键）。
+    const bucketOf = key => {
+        let hash = 2166136261;
+        for (const ch of w3.RPCore.canonical(key)) { hash ^= ch.charCodeAt(0); hash = Math.imul(hash, 16777619); }
+        return (hash >>> 0) % 64;
+    };
+    let rebuiltKey = 'rebuilt';
+    for (let i = 0; bucketOf(rebuiltKey) !== bucketOf('profile'); i++) rebuiltKey = 'rebuilt-' + i;
     const clearTx = appDb.transaction('store', 'readwrite');
     clearTx.objectStore('store').clear();
-    clearTx.objectStore('store').put('after-clear', 'rebuilt');
+    clearTx.objectStore('store').put('after-clear', rebuiltKey);
     await w3.RPClient.txDone(clearTx);
     w3.localStorage.setItem('rp_hub_settings', '{"stream":false}');
     await w3.RPSync.operate('push');
@@ -124,7 +132,7 @@ const afterRestore = calls;
     for (const p of manifest.packs) cloudText += new TextDecoder().decode(await gunzip(bucket.objects.get('rp-sync/v2/packs/' + p.checksum + '.bin').bytes));
     assert.ok(!cloudText.includes('"profile"'), 'clear 后云端不得再有已删键 profile');
     assert.ok(!cloudText.includes('"chat"'), 'clear 后云端不得再有已删键 chat');
-    assert.ok(cloudText.includes('"rebuilt"'), 'clear 后新键必须上云');
+    assert.ok(cloudText.includes(JSON.stringify(rebuiltKey)), 'clear 后同桶新键必须上云');
     appDb.close(); w3.close();
 }
 db.close(); w.close(); await ctx.drain();
