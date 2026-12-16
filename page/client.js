@@ -182,9 +182,10 @@
     function pauseOverlay() {
         if (restorePage || !blocked() || !document.body || document.getElementById('rp-restore-pause')) return;
         const el = document.createElement('div'); el.id = 'rp-restore-pause';
-        el.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#f8fafcf5;display:grid;place-content:center;text-align:center;font:16px sans-serif';
-        const text = document.createElement('p'); text.textContent = '正在恢复云端数据。';
+        el.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:var(--c-canvas,#f7f7f9);color:var(--c-text,#1b1b23);font-family:var(--font-sans,system-ui,sans-serif);font-size:14px';
+        const text = document.createElement('p'); text.textContent = '正在恢复云端数据。'; text.style.margin = '0';
         const link = document.createElement('a'); link.href = '/sync-restore'; link.textContent = '继续恢复';
+        link.style.cssText = 'color:var(--c-accent-text,#4659e2);font-weight:600;text-decoration:underline;text-underline-offset:3px';
         el.append(text, link); document.body.append(el);
     }
     function checkRestore() {

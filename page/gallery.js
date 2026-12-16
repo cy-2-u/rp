@@ -28,7 +28,7 @@
         authBox.classList.remove('hidden');
         if (message) $('authMsg').textContent = message;
     }
-    function setNotice(text, isError) { notice.textContent = text || ''; notice.style.color = isError ? '#dc2626' : ''; }
+    function setNotice(text, isError) { notice.textContent = text || ''; notice.style.color = isError ? 'var(--danger)' : ''; }
     // 数据：一次全量，characters 分组（Worker 返回形状与 v2 一致）；渲染
     // 每角色限量一页（手机 6 / 电脑 8），组尾"显示更多"按页展开。
     let data = null;

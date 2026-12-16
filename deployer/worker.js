@@ -293,12 +293,19 @@ function projectDomain(projectResult, fallbackName) {
 }
 
 // 魔改版标记：生产配置里同时有同步密码变量与 R2 绑定（只有本部署器会写入，
-// 手搭项目没有）。只检查键名是否存在，不读取、不回传任何变量值。
+// 手搭项目没有）。只检查键名是否存在；密码值由 projectPassword 单独读取。
 function isModProject(projectResult) {
   const prod = projectResult && projectResult.deployment_configs && projectResult.deployment_configs.production;
   return Boolean(prod
     && prod.env_vars && prod.env_vars[PASSWORD_VAR]
     && prod.r2_buckets && prod.r2_buckets[R2_BINDING]);
+}
+
+// 读取已有访问密码：只认部署器写入的 plain_text 变量，secret_text 或缺失返回空。
+function projectPassword(projectResult) {
+  const prod = projectResult && projectResult.deployment_configs && projectResult.deployment_configs.production;
+  const v = prod && prod.env_vars && prod.env_vars[PASSWORD_VAR];
+  return v && v.type === 'plain_text' && typeof v.value === 'string' ? v.value : '';
 }
 
 async function fetchDeployFiles() {
@@ -517,7 +524,7 @@ async function handleDeploy(request, origin) {
   if (files.error) return json({ ok: false, error: files.error }, 200, origin);
 
   const deployDomain = projectDomain(project, projectNameFinal);
-  const finish = async (mode, passwordApplied, generatedPassword) => {
+  const finish = async (mode, passwordApplied, passwordToReturn) => {
     const deployed = await deployAndPoll(token, accountId, projectNameFinal, files, deployDomain);
     if (deployed.error) return json({ ok: false, error: deployed.error }, 200, origin);
     const payload = {
@@ -528,17 +535,18 @@ async function handleDeploy(request, origin) {
       mode,
       passwordApplied,
     };
-    if (generatedPassword) payload.password = generatedPassword;
+    if (passwordToReturn) payload.password = passwordToReturn;
     return json(payload, 200, origin);
   };
 
   const prod = (project && project.deployment_configs && project.deployment_configs.production) || {};
   const hasPw = Boolean(prod.env_vars && prod.env_vars[PASSWORD_VAR]);
   const hasR2 = Boolean(prod.r2_buckets && prod.r2_buckets[R2_BINDING]);
+  const existingPassword = projectPassword(project);
 
   // 存量魔改版项目（部署页对已存在项目重跑）：只重新上传文件，零 PATCH 零建桶——
   // 密码与绑定保持用户已设值（如自建桶项目 zhao/zhaox），与 /api/update 语义一致。
-  if (!fresh && hasPw && hasR2) return finish('update', false);
+  if (!fresh && hasPw && hasR2) return finish('update', false, existingPassword);
 
   // 全新安装，或存量项目缺密码/R2 绑定（半失败残留、手动建过的项目）：补齐缺失项。
   // PATCH 为深合并（只补缺失键，不覆盖已有键值），避免「部署成功却没有 R2」的静默残废。
@@ -560,7 +568,7 @@ async function handleDeploy(request, origin) {
   });
   if (!patched.ok) return json({ ok: false, error: '配置绑定失败：' + cfErrorText(patched.errors) }, 200, origin);
 
-  return finish('full', !hasPw, generatedPassword || undefined);
+  return finish('full', !hasPw, generatedPassword || (hasPw ? existingPassword : ''));
 }
 
 async function handleProjectConfig(request, origin) {
@@ -627,7 +635,7 @@ async function handleUpdate(request, origin) {
   const deployDomain = projectDomain(probe.result, projectName);
   const deployed = await deployAndPoll(token, accountId, projectName, files, deployDomain);
   if (deployed.error) return json({ ok: false, error: deployed.error }, 200, origin);
-  return json({ ok: true, url: deployed.url, projectName }, 200, origin);
+  return json({ ok: true, url: deployed.url, projectName, password: projectPassword(probe.result) }, 200, origin);
 }
 
 export default {

@@ -241,7 +241,7 @@ function imageParts(key) {
     if (parts.length !== 2 || safeName(parts[0]) !== parts[0] || !/^[a-f0-9]{64}$/.test(parts[1])) throw failure('图片路径无效。');
     return { name: parts[0], checksum: parts[1], tomb: TOMBS + parts.join('/') + '.json', thumb: THUMBS + parts.join('/') + '.webp' };
 }
-function placeholder() { return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="832" height="1216"><rect width="100%" height="100%" fill="#f1f5f9"/><text x="50%" y="50%" text-anchor="middle" fill="#64748b" font-size="36">图片已清理</text></svg>', { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' } }); }
+function placeholder() { return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="832" height="1216"><rect width="100%" height="100%" fill="#f0f0f4"/><text x="50%" y="50%" text-anchor="middle" fill="#737384" font-size="36">图片已清理</text></svg>', { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' } }); }
 async function imageRead(request, bucket, key, thumb = false) {
     const parts = imageParts(key);
     if (await bucket.head(parts.tomb)) return thumb ? new Response(null, { status: 404 }) : placeholder();
@@ -505,7 +505,7 @@ export default {
             if (url.pathname.startsWith('/api/rp-sync')) return await sync(request, env, ctx, url);
             if (url.pathname === '/api/rp-image-models') return await models(request, env, ctx);
             if (url.pathname === '/api/rp-image' || url.pathname.startsWith('/image/api/')) return await images(request, env, ctx, url);
-            if (url.pathname === '/sync-restore') return new Response('<!doctype html><html lang="zh-CN" data-rp-sync-restore><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>恢复数据</title><script src="/core.js"></script><script src="/client.js"></script><script defer src="/sync.js"></script></head><body></body></html>', { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+            if (url.pathname === '/sync-restore') return new Response('<!doctype html><html lang="zh-CN" data-rp-sync-restore><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>恢复数据</title><style>html,body{margin:0;min-height:100%;background:#f7f7f9}@media(prefers-color-scheme:dark){html,body{background:#16161a}}</style><script src="/core.js"></script><script src="/client.js"></script><script defer src="/sync.js"></script></head><body></body></html>', { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
             if (url.pathname === '/image' || url.pathname === '/image/') return await asset(env, '/gallery.html');
             if (['/core.js', '/client.js', '/sync.js', '/images.js', '/gallery.js', '/gallery.html', '/config.json', '/adapter/rp-hub-v2.js'].includes(url.pathname)) return await asset(env, url.pathname);
             if (url.pathname.startsWith('/cdn/')) return await cdn(request, env, ctx, url);

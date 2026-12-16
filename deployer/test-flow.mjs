@@ -329,6 +329,7 @@ async function deploy(body, ip, path = '/api/deploy', mockInit) {
 {
   const { data } = await deploy({ token: TOKEN, password: PASSWORD, projectName: 'mod-exist' }, 'ip-update2', '/api/deploy', {});
   ok(data.ok === true && data.mode === 'update', '存量魔改版：mode=update', JSON.stringify(data));
+  ok(data.passwordApplied === false && data.password === 'irrelevant', '存量魔改版：回传已有密码且不声称修改');
   ok(saved.deployCalls === 1, '存量魔改版：只部署一次', String(saved.deployCalls));
   ok(!saved.patches, '存量魔改版：不改配置（密码保持用户已设值）');
   ok(!calls.some(c => c.short.includes('/r2/buckets')), '存量魔改版：完全不碰 R2 桶（不探测不建桶）');
@@ -363,9 +364,17 @@ async function deploy(body, ip, path = '/api/deploy', mockInit) {
 {
   const { data } = await deploy({ token: TOKEN, projectName: 'mod-nopw' }, 'ip-update6', '/api/deploy', {});
   ok(data.ok === true && data.mode === 'update', '存量魔改版留空密码：mode=update', JSON.stringify(data));
-  ok(data.passwordApplied === false && !data.password, '存量魔改版留空密码：不声称设置密码也不回传密码');
+  ok(data.passwordApplied === false && data.password === 'irrelevant', '存量魔改版留空密码：不声称设置密码并回传原密码');
   ok(!saved.patches, '存量魔改版留空密码：不改配置');
   ok(saved.deployCalls === 1, '存量魔改版留空密码：部署一次');
+}
+
+// ---------- 2e2. 加密变量不可读：更新成功但不回传密码 ----------
+{
+  const secretProj = modProjectConfig('mod-secret');
+  secretProj.deployment_configs.production.env_vars.RP_SYNC_PASSWORD = { type: 'secret_text' };
+  const { data } = await deploy({ token: TOKEN, projectName: 'mod-secret' }, 'ip-update7', '/api/update', { probe: { 'mod-secret': secretProj } });
+  ok(data.ok === true && data.password === '', '加密变量：更新成功且不回传密码', JSON.stringify(data));
 }
 
 // ---------- 2f. 全新部署留空密码：自动生成并随响应回传 ----------
@@ -548,6 +557,7 @@ async function deploy(body, ip, path = '/api/deploy', mockInit) {
     calls = []; saved = {}; uploaded = new Set();
     const { data } = await deploy({ token: TOKEN, projectName: 'mod-up' }, 'ip-up1', '/api/update');
     ok(data.ok === true && data.url === 'https://mod-up.pages.dev' && data.projectName === 'mod-up', '更新：ok + 网址', JSON.stringify(data));
+    ok(data.password === 'irrelevant', '更新：回传已有访问密码', JSON.stringify(data));
     ok(saved.deployCalls === 1, '更新：只部署一次', String(saved.deployCalls));
     ok(!saved.bucketBody, '更新：不创建存储桶');
     ok(!saved.patches, '更新：不改配置（密码保持用户已设值）');
