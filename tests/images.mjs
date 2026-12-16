@@ -8,7 +8,8 @@ const w = dom.window;
 for (const name of ['IDBFactory', 'IDBDatabase', 'IDBObjectStore', 'IDBCursor', 'IDBTransaction', 'IDBKeyRange']) w[name] = idb[name];
 Object.assign(w, { indexedDB: new idb.IDBFactory(), TextEncoder, TextDecoder, CompressionStream, DecompressionStream, Blob, structuredClone, AbortSignal });
 Object.defineProperty(w, 'crypto', { value: globalThis.crypto });
-w.URL.createObjectURL = () => 'blob:test'; w.URL.revokeObjectURL = () => {};
+const revoked = [];
+w.URL.createObjectURL = () => 'blob:test'; w.URL.revokeObjectURL = url => revoked.push(url);
 for (const file of ['core.js', 'client.js']) w.eval(await readFile(new URL('../page/' + file, import.meta.url), 'utf8'));
 const hooks = new Map(); let generated = 0;
 w.fetch = async () => { generated++; return new Response(new Uint8Array([1, 2]), { headers: { 'x-rp-image-key': encodeURIComponent('rp-images/characters/test/' + 'b'.repeat(64)) } }); };
@@ -28,6 +29,7 @@ assert.equal(list.length, 1); assert.ok(list[0].imageKey); assert.ok(!JSON.strin
 task = hooks.get('image-request')({ ...input, autoImageGen: false, fresh: true });
 await task.promise; assert.equal(generated, 1); assert.ok(task.job.imageUrl.includes('?key='));
 await hooks.get('character-deleted')('char');
+assert.ok(revoked.includes('blob:test'), '删除角色时一并释放已被替换任务遗留的对象 URL');
 tx = db.transaction('store', 'readonly'); r = tx.objectStore('store').get('rp_hub_image_renders_char');
 list = await w.RPClient.txDone(tx, () => r.result); assert.equal(list, undefined);
 // flush 阻塞语义：在飞生图任务把 RPH_MAGIC_FLUSH_IMAGES 拖住到完成——sync.js 上传路径

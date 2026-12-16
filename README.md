@@ -93,7 +93,7 @@ npm run serve     # 本地验收服务器（作者源站=内置仿真），浏�
 npm run lint      # 死代码门禁
 ```
 
-未准备 `tests/fixtures/author/` 时，`npm test` 会跳过锚点审计，其余回归照常运行。
+推送到 `main` 或提交 PR 时，GitHub Actions 会自动运行 `npm run lint` 与 `npm test`。未准备 `tests/fixtures/author/` 时，`npm test` 会跳过锚点审计，其余回归照常运行。
 
 ## 许可
 

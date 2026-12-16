@@ -779,17 +779,24 @@ function renderLastDeploy() {
   showStep(saved.token ? 'deploy' : 'r2');
 }
 
-function postWorker(path, body){
-  return fetch(WORKER + path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  }).then(async r => {
+async function postWorker(path, body, timeoutMs = 180000){
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const r = await fetch(WORKER + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
     const data = await r.json().catch(() => null);
     if (r.ok && data) return data;
     if (data && data.error) return data;
     return { ok: false, error: r.status === 429 ? '请求太频繁，请稍等一分钟再试。' : '请求失败（HTTP ' + r.status + '）' };
-  });
+  } catch (e) {
+    if (controller.signal.aborted) return { ok: false, error: '请求超时，请检查网络后重试。' };
+    throw e;
+  } finally { clearTimeout(timer); }
 }
 
 async function runAction(request, opts){
@@ -883,7 +890,7 @@ async function loadProjects(){
   const list = $('proj-list');
   list.replaceChildren(Object.assign(document.createElement('li'), { className: 'proj-empty', textContent: '正在读取项目…' }));
   try {
-    const data = await postWorker('/api/projects', { token });
+    const data = await postWorker('/api/projects', { token }, 30000);
     if (!(data && data.ok) || !Array.isArray(data.projects)){
       list.replaceChildren(Object.assign(document.createElement('li'), {
         className: 'proj-empty',
@@ -953,7 +960,7 @@ async function pickProject(p, btn){
   check.textContent = '正在校验…';
   let live;
   try {
-    live = await postWorker('/api/project-check', { token, projectName: p.name });
+    live = await postWorker('/api/project-check', { token, projectName: p.name }, 30000);
   } catch {
     live = null;
   }

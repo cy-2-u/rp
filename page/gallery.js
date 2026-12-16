@@ -14,7 +14,16 @@
     const thumbUrl = imageKey => '/image/api/thumb?key=' + encodeURIComponent(imageKey);
     const originalUrl = imageKey => '/image/api/image?key=' + encodeURIComponent(imageKey);
     async function request(path, options = {}) {
-        const response = await fetch('/image/api/' + path, { ...options, headers: { 'x-rp-sync-password': localStorage.getItem(key) || '', ...options.headers } });
+        const { timeoutMs = 60000, ...fetchOptions } = options;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        let response;
+        try {
+            response = await fetch('/image/api/' + path, { ...fetchOptions, signal: controller.signal, headers: { 'x-rp-sync-password': localStorage.getItem(key) || '', ...fetchOptions.headers } });
+        } catch (e) {
+            if (e.name === 'AbortError') throw Object.assign(new Error('请求超时，请检查网络后重试。'), { status: 0 });
+            throw e;
+        } finally { clearTimeout(timer); }
         if (response.status === 401) { showAuth('请输入访问密码。'); throw Object.assign(new Error('请输入访问密码。'), { status: 401 }); }
         if (!response.ok) {
             let message = '';
@@ -122,14 +131,18 @@
             const item = thumbBackfillQueue.shift();
             if (!item || !item.img.isConnected) { if (item) thumbBackfillQueued.delete(item.key); continue; }
             thumbBackfillRunning++;
+            let retry = false;
             Promise.resolve(uploadAdminThumb(item.key, item.img)).then(() => {
                 thumbBackfillDone.add(item.key);
                 thumbBackfillAttempts.delete(item.key);
             }).catch(() => {
                 const attempts = (thumbBackfillAttempts.get(item.key) || 0) + 1;
                 thumbBackfillAttempts.set(item.key, attempts);
-                if (attempts < 3) setTimeout(() => { thumbBackfillQueued.delete(item.key); queueThumbBackfill(item.img); }, 800);
-            }).finally(() => { thumbBackfillRunning--; thumbBackfillQueued.delete(item.key); scheduleThumbBackfill(); });
+                if (attempts < 3) {
+                    retry = true;
+                    setTimeout(() => { thumbBackfillQueued.delete(item.key); queueThumbBackfill(item.img); }, 800);
+                }
+            }).finally(() => { thumbBackfillRunning--; if (!retry) thumbBackfillQueued.delete(item.key); scheduleThumbBackfill(); });
         }
     }
     library.addEventListener('load', event => {

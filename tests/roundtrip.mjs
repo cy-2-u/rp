@@ -69,8 +69,26 @@ await assert.rejects(w.RPSync.operate('pull'), /injected restore quota failure/)
 assert.ok(w.localStorage.getItem(w.RPCore.KEYS.active), 'failed application keeps the write barrier');
 assert.equal(w.RPSync.getState().busy, false, 'failed restore releases the operation');
 w.IDBObjectStore.prototype.put = originalPut;
+{
+    const cacheDb = await w.RPClient.open('RPHubSyncNext');
+    try {
+        const cacheTx = cacheDb.transaction('packs', 'readwrite');
+        cacheTx.objectStore('packs').put(new Uint8Array([9]), 'stale-pack');
+        await w.RPClient.txDone(cacheTx);
+    } finally { cacheDb.close(); }
+}
 await w.RPSync.operate('pull');
 assert.equal(w.RPSync.getState().text, '恢复完成');
+{
+    const cacheDb = await w.RPClient.open('RPHubSyncNext');
+    try {
+        const cacheTx = cacheDb.transaction('packs', 'readonly');
+        const keys = cacheTx.objectStore('packs').getAllKeys();
+        const packKeys = await w.RPClient.txDone(cacheTx, () => keys.result);
+        assert.ok(!packKeys.includes('stale-pack'), '恢复成功后清理过期本地分片缓存');
+        assert.ok(packKeys.length > 0, '恢复成功后保留当前快照分片缓存');
+    } finally { cacheDb.close(); }
+}
 for (const [key, value] of expected) {
     tx = db.transaction('store', 'readonly'); const r = tx.objectStore('store').get(key);
     assert.deepEqual(await P.txDone(tx, () => r.result), value);

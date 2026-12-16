@@ -4,6 +4,11 @@
     const E = window.RPHubExternal, P = window.RPClient;
     if (!E || E.version !== 2 || !P) return;
     const prefix = 'rp_hub_image_renders_', tasks = new Map(), writes = new Set(), retired = new Set(), failures = new Map();
+    const objectUrls = new Map();
+    function revokeUrl(url) {
+        if (!url || !objectUrls.delete(url)) return;
+        URL.revokeObjectURL(url);
+    }
     const params = ['tag', 'model', 'artist', 'size', 'steps', 'scale', 'cfg', 'sampler', 'negative', 'nocache', 'noise_schedule'];
     function hash(text) {
         let value = 2166136261;
@@ -48,7 +53,7 @@
             for (const card of task.cards) if (!card.isConnected) task.cards.delete(card);
             if (tasks.size <= 128) break;
             if (task.job.status === 'running' || task.cards.size) continue;
-            if (task.objectUrl) URL.revokeObjectURL(task.objectUrl);
+            revokeUrl(task.objectUrl);
             tasks.delete(slot);
         }
     }
@@ -81,6 +86,7 @@
         if (retired.has(input.characterId) || tasks.get(task.slot) !== task) return { status: 'done', suppressed: true };
         record.imageKey = decodeURIComponent(response.headers.get('x-rp-image-key') || '');
         task.objectUrl = URL.createObjectURL(blob);
+        objectUrls.set(task.objectUrl, input.characterId);
         const job = { status: 'done', imageUrl: task.objectUrl, imageKey: record.imageKey };
         if (localStorage.getItem('rp_hub_magic_fixed_image') !== '0') {
             try { await save(input.characterId, record, previous); failures.delete(task.slot); }
@@ -103,12 +109,13 @@
         const task = { slot, characterId: input.characterId, requestUrl: input.requestUrl, cards: new Set([input.card]), render: input.render, job: { status: 'running' }, objectUrl: '', promise: null };
         tasks.set(slot, task);
         task.promise = run(task, input).catch(e => publish(task, { status: 'failed', error: e.message })).finally(prune);
-        writes.add(task.promise); task.promise.finally(() => writes.delete(task.promise));
+        writes.add(task.promise); task.promise.finally(() => writes.delete(task.promise)).catch(() => {});
         return task;
     });
     E.register('character-deleted', async id => {
         retired.add(String(id));
-        for (const [slot, task] of tasks) if (task.characterId === id) { if (task.objectUrl) URL.revokeObjectURL(task.objectUrl); tasks.delete(slot); failures.delete(slot); }
+        for (const [url, owner] of [...objectUrls]) if (owner === id) revokeUrl(url);
+        for (const [slot, task] of tasks) if (task.characterId === id) { revokeUrl(task.objectUrl); tasks.delete(slot); failures.delete(slot); }
         const db = await open();
         try { const tx = db.transaction('store', 'readwrite'); tx.objectStore('store').delete(prefix + id); await P.txDone(tx); }
         finally { db.close(); }
@@ -117,6 +124,6 @@
         while (writes.size) await Promise.all([...writes]);
         for (const [slot, item] of failures) { await save(item.id, item.record, item.previous); failures.delete(slot); const task = tasks.get(slot); if (task) publish(task, { ...task.job, storageError: false }); }
     };
-    window.addEventListener('pagehide', () => { for (const task of tasks.values()) if (task.objectUrl) URL.revokeObjectURL(task.objectUrl); });
+    window.addEventListener('pagehide', () => { for (const url of [...objectUrls.keys()]) revokeUrl(url); });
     E.installUi();
 })();

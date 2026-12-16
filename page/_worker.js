@@ -80,8 +80,11 @@ async function config(env, ctx) {
             if (!response.ok) throw failure('配置缺失。');
             value = await readJson(response, 65536);
         } catch {
-            const saved = await env.RP_SYNC_R2?.get('rp-adapter/last-good-config-v2.json');
-            value = saved ? await readJson(saved, 65536) : { adapter: { externalUrl: '' }, image: { ynai: null } };
+            const fallback = { adapter: { externalUrl: '' }, image: { ynai: null } };
+            try {
+                const saved = await env.RP_SYNC_R2?.get('rp-adapter/last-good-config-v2.json');
+                value = saved ? await readJson(saved, 65536) : fallback;
+            } catch { value = fallback; }
         }
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw failure('配置格式无效。', 503);
         const serialized = JSON.stringify(value);
@@ -414,8 +417,9 @@ function bodyIdleGuard(body, timeoutMs) {
             try {
                 const { done, value } = await reader.read();
                 clear();
+                if (controller.desiredSize === null) return;
                 if (done) controller.close(); else controller.enqueue(value);
-            } catch (e) { clear(); controller.error(e); }
+            } catch (e) { clear(); if (controller.desiredSize !== null) controller.error(e); }
         },
         cancel(reason) { clear(); return reader.cancel(reason); }
     });

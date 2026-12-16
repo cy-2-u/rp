@@ -41,7 +41,10 @@
                 if (acceptConflict && response.status === 409) return { conflict: body };
                 throw C.fail(body.error || 'HTTP ' + response.status, response.status);
             } catch (e) {
-                if (attempt >= 2 || e.status && e.status !== 408 && e.status !== 429 && e.status < 500) throw e;
+                if (attempt >= 2 || e.status && e.status !== 408 && e.status !== 429 && e.status < 500) {
+                    if (e.name === 'AbortError') throw C.fail('请求超时，请检查网络后重试。');
+                    throw e;
+                }
                 await new Promise(resolve => setTimeout(resolve, 300 * (attempt + 1)));
             } finally { clearTimeout(timer); }
         }
@@ -457,7 +460,7 @@
             // 首轮自动保存零请求且不重压（增量比较直接命中旧分片）。
             const after = await P.dirty();
             const rebuilt = await rebuildSources(root, rawHashes);
-            const tx = db.transaction(['sources', 'state'], 'readwrite');
+            const tx = db.transaction(['sources', 'state', 'packs'], 'readwrite');
             tx.objectStore('sources').clear();
             if (rebuilt) for (const group of rebuilt.values()) tx.objectStore('sources').put({ packs: group.packs, rawHashes: group.rawHashes, order: group.order }, group.id);
             tx.objectStore('state').put({
@@ -472,6 +475,15 @@
                 committed: root.checksum,
                 sweptAt: 0
             }, 'snapshot');
+            const packStore = tx.objectStore('packs');
+            const activePacks = new Set(root.packs.map(p => p.checksum));
+            const packCursor = packStore.openKeyCursor();
+            packCursor.onsuccess = () => {
+                const cur = packCursor.result;
+                if (!cur) return;
+                if (!activePacks.has(cur.key)) packStore.delete(cur.key);
+                cur.continue();
+            };
             await P.txDone(tx);
             localStorage.removeItem(K.active);
             return '恢复完成';
@@ -492,7 +504,7 @@
             try {
                 if (preparing) await preparing;
                 const result = await exclusive(async () => kind === 'pull' ? download() : kind === 'rebuild' ? (await buildSnapshot(true), '本地索引已重建') : upload(automatic));
-                if (automatic) lastAutoSaveError = '';
+                lastAutoSaveError = '';
                 progress(100, result); lastResult(true);
                 if (kind === 'pull') location.replace('/');
             } catch (e) {
@@ -1699,7 +1711,6 @@
     }
     async function handleSyncButtonClick() {
         await accessGateDone;
-        if (checkingPassword) return;
         openSyncPanel();
     }
     async function start() {
