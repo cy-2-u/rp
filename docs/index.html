@@ -36,6 +36,9 @@
   --green-soft: #effaf4;
   --shell-bg: rgba(255, 255, 255, .86);
   --shell-highlight: inset 0 1px 0 rgba(255, 255, 255, .7);
+  --bg-dot: rgba(64, 64, 79, .16);
+  --bg-ring-a: rgba(90, 111, 240, .13);
+  --bg-ring-b: rgba(124, 194, 181, .14);
   --shadow-1: 0 1px 2px rgba(22, 22, 44, .04), 0 2px 8px -2px rgba(22, 22, 44, .06);
   --shadow-2: 0 2px 4px -1px rgba(22, 22, 44, .05), 0 12px 28px -10px rgba(22, 22, 44, .16);
   --shadow-3: 0 4px 10px -2px rgba(22, 22, 44, .06), 0 28px 64px -18px rgba(22, 22, 44, .26);
@@ -78,6 +81,9 @@
     --green-soft: #182c22;
     --shell-bg: rgba(35, 35, 41, .88);
     --shell-highlight: inset 0 1px 0 rgba(255, 255, 255, .06);
+    --bg-dot: rgba(255, 255, 255, .10);
+    --bg-ring-a: rgba(124, 140, 255, .18);
+    --bg-ring-b: rgba(124, 194, 181, .13);
     --shadow-1: 0 1px 2px rgba(0, 0, 0, .3), 0 2px 8px -2px rgba(0, 0, 0, .3);
     --shadow-2: 0 2px 4px -1px rgba(0, 0, 0, .3), 0 14px 32px -10px rgba(0, 0, 0, .5);
     --shadow-3: 0 4px 10px -2px rgba(0, 0, 0, .35), 0 30px 70px -18px rgba(0, 0, 0, .7);
@@ -93,25 +99,45 @@ body{
   font-family:var(--font-sans);
   color:var(--text);
   background:
-    radial-gradient(70rem 46rem at 8% -18%, rgba(203, 213, 254, .55), transparent 62%),
-    radial-gradient(54rem 38rem at 100% -6%, rgba(124, 194, 181, .22), transparent 58%),
-    radial-gradient(40rem 30rem at 88% 108%, rgba(227, 233, 255, .55), transparent 62%),
-    var(--canvas);
+    radial-gradient(54rem 38rem at 4% -12%, rgba(90, 111, 240, .20), transparent 60%),
+    radial-gradient(46rem 34rem at 100% 0%, rgba(124, 194, 181, .22), transparent 58%),
+    radial-gradient(48rem 36rem at 86% 108%, rgba(90, 111, 240, .13), transparent 60%),
+    radial-gradient(36rem 28rem at 0% 100%, rgba(124, 194, 181, .12), transparent 62%),
+    linear-gradient(180deg, #fcfcfe 0%, #f1f2f7 100%);
   -webkit-font-smoothing:antialiased;
   text-rendering:optimizeLegibility;
 }
 body::before{
   content:""; position:fixed; inset:0; z-index:0; pointer-events:none;
-  opacity:.04; mix-blend-mode:multiply;
+  opacity:.045; mix-blend-mode:multiply;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.55'/%3E%3C/svg%3E");
+}
+body::after{
+  content:""; position:fixed; inset:0; z-index:0; pointer-events:none;
+  background:
+    radial-gradient(circle at 90% 12%, transparent 0 132px, var(--bg-ring-a) 133px 134px, transparent 135px 172px, var(--bg-ring-b) 173px 174px, transparent 175px 212px, var(--bg-ring-a) 213px 214px, transparent 215px),
+    radial-gradient(circle at 6% 88%, transparent 0 108px, var(--bg-ring-b) 109px 110px, transparent 111px 148px, var(--bg-ring-a) 149px 150px, transparent 151px 188px, var(--bg-ring-b) 189px 190px, transparent 191px),
+    radial-gradient(var(--bg-dot) 1px, transparent 1.3px);
+  background-size: auto, auto, 22px 22px;
+  -webkit-mask-image:
+    radial-gradient(44rem 34rem at 0% 0%, #000 0%, transparent 74%),
+    radial-gradient(44rem 34rem at 100% 0%, #000 0%, transparent 74%),
+    radial-gradient(44rem 34rem at 100% 100%, #000 0%, transparent 74%),
+    radial-gradient(44rem 34rem at 0% 100%, #000 0%, transparent 74%);
+  mask-image:
+    radial-gradient(44rem 34rem at 0% 0%, #000 0%, transparent 74%),
+    radial-gradient(44rem 34rem at 100% 0%, #000 0%, transparent 74%),
+    radial-gradient(44rem 34rem at 100% 100%, #000 0%, transparent 74%),
+    radial-gradient(44rem 34rem at 0% 100%, #000 0%, transparent 74%);
 }
 @media (prefers-color-scheme: dark){
   body{
     background:
-      radial-gradient(70rem 46rem at 8% -18%, rgba(52, 63, 116, .55), transparent 62%),
-      radial-gradient(54rem 38rem at 100% -6%, rgba(94, 159, 148, .12), transparent 58%),
-      radial-gradient(40rem 30rem at 88% 108%, rgba(33, 38, 70, .5), transparent 62%),
-      var(--canvas);
+      radial-gradient(54rem 38rem at 4% -12%, rgba(74, 90, 190, .34), transparent 60%),
+      radial-gradient(46rem 34rem at 100% 0%, rgba(94, 159, 148, .16), transparent 58%),
+      radial-gradient(48rem 36rem at 86% 108%, rgba(54, 64, 120, .32), transparent 60%),
+      radial-gradient(36rem 28rem at 0% 100%, rgba(70, 120, 112, .10), transparent 62%),
+      linear-gradient(180deg, #18181d 0%, #131317 100%);
   }
   body::before{opacity:.05; mix-blend-mode:soft-light}
 }
@@ -499,7 +525,7 @@ input:focus{border-color:var(--accent); box-shadow:var(--ring)}
             <div class="shot"><img src="img/r2-activate.png" alt="R2 激活页" loading="lazy" onerror="this.parentNode.classList.add('gone')"></div>
           </li>
           <li>
-            绑卡激活（Apple Pay / PayPal / 银行卡均可）：绑自己的卡，或用 Q 群精华里的卡；账单地址可用 <a href="https://addressgen.top/zh" target="_blank" rel="noopener">addressgen.top/zh</a> 生成。
+            绑卡激活（Apple Pay / PayPal / 银行卡均可）：绑自己的卡；账单地址可用 <a href="https://addressgen.top/zh" target="_blank" rel="noopener">addressgen.top/zh</a> 生成。
             <div class="shot"><img src="img/r2-card.png" alt="激活 R2 绑卡页" loading="lazy" onerror="this.parentNode.classList.add('gone')"></div>
           </li>
           <li>免费额度 10GB/月，超出后每 1GB 约 0.1 元/月，不超额不扣费。</li>

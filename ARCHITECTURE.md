@@ -24,7 +24,7 @@
 - 外部脚本必定优先：Worker 拉取（10s 超时、512KiB 上限、成功缓存 30s/失败 5s、按源 URL 键控），经 ASSETS 内联注入主页。**作者改版后的维护动作只有一个**：写新脚本 → 传到外部源，刷新即生效。
 - 轻校验：非空、大小上限、含契约标记 `RPHubExternal`。可执行代码不做字段级 schema 校验——任何字段级校验都是新的一票否决点。
 - **注入只在主页**（`/`）；`/character`、`/novel` 等工坊页不注入（那边没有聊天数据），但同样做 CDN 改写。
-- 旧版契约 v1 脚本 `page/adapter/rp-hub.js` 是旧版部署的外部脚本源存档：仅仓库保留（本地工作副本不落盘，新代码零引用、部署清单不含），勿从仓库删除——配置了 raw 地址的旧部署会断供。
+- 旧版契约 v1 脚本 `page/adapter/rp-hub.js` 是旧版部署的外部脚本源存档：只保留在仓库中，不参与部署、新代码零引用，勿从仓库删除——旧部署仍可能从 raw 地址加载它。
 
 ### 2.2 稳定契约：window.RPHubExternal v2
 
@@ -150,16 +150,16 @@ npm run lint      # ESLint 死代码门禁
 | `tests/serve.mjs` | 真实浏览器验收服务器（内存 R2）；`RP_FIXTURE=1` 切换真实作者 fixture |
 | `deployer/test-*.mjs` | blake3 官方向量 + 部署全流程（multipart 形状、isMod 校验、重试、存量补齐、更新拒绝非魔改版）；已并入 `npm test` 链 |
 
-测试基建：`tests/platform.mjs`（内存 R2 桶——含定长流与条件写拒绝语义、Cache、FixedLengthStream、HTMLRewriter 桩）。
+测试基建：`tests/platform.mjs`（内存 R2 桶——含定长流与条件写拒绝语义、Cache、FixedLengthStream、HTMLRewriter 桩）。`tests/fixtures/author/` 因版权不入库；缺失时 `tests/author.mjs` 自动跳过，其余测试不受影响。
 
 ## 6. 维护约定
 
 - Worker 单文件、无构建、无 import/顶层 await；代理超时 = 8s 响应头 + 30s 正文空闲（bodyIdleGuard，proxy 与 /cdn/ 共用），慢线路长正文不断流。
-- `page/` 是唯一发布正本（本地 11 个部署文件；仓库另有 1 个旧版契约存档 `adapter/rp-hub.js`，不参与部署、本地不落盘）。
+- `page/` 是唯一发布正本（共 11 个部署文件；仓库另有 1 个旧版契约存档 `adapter/rp-hub.js`，不参与部署）。
 - Worker 里的静态资产分支（`/core.js` 等直供）生产环境不可达——`_routes.json` 已把这些路径排除给 Pages 静态服务 + `_headers`；该分支仅供本地测试（tests 仿真 ASSETS 无 _routes 概念）与 _routes 配错时的兜底。
 - CDN 兜底（`/cdn/<主机>/<路径>`）：白名单 `cdn.jsdelivr.net`/`unpkg.com`/`cdn.tailwindcss.com`（TTL 24h/24h/5min），三个 HTML 入口（/、/character、/novel）的 script src 与 stylesheet href 一律改写为同源路径——作者页硬编码境外 CDN，jsdelivr 在部分网络间歇 RST 会杀死 Vue 挂载（白屏）。注入（core/client/adapter/images/sync）仍只发生在主页。新增作者 CDN 依赖时在 `CDN_HOSTS` 表加一行即可。
 - 改同步协议必须同时改 `page/_worker.js` 与 `page/core.js`，跑 `npm test`（parity 会拦双写漂移）；往 `page/` 增删部署文件必须同步 `deployer/worker.js` 的 ASSETS 清单（parity 第 7 节双向锁死）。
 - 改适配层：锚点变化只改 `ANCHORS` 并跑 `npm test`（author 审计逐项核对 fixture）；契约变化必须升 `version` 并同步系统侧。
 - 作者改版维护流程：`curl` 拉新版 → 覆盖 `tests/fixtures/author/` → `npm test` → 按失活项改 ANCHORS → 新脚本传外部源。fixture 是作者代码的本地快照，因版权不入公开仓库（.gitignore 已排除），换机器需重新拉取。
-- 不推送 GitHub（除非明确要求）；不删除线上 R2 数据。
+- 发布/推送前先跑 `npm test`；不要删除线上 R2 数据。
 - 免费版上限优先于美观：禁止把全量分片聚合进单次 Worker 内存（根清单除外，≤1MiB 有界读取）。
