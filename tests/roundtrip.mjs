@@ -81,8 +81,16 @@ assert.equal(w.localStorage.getItem('rp_hub_settings'), '{"stream":true}');
 assert.equal(w.localStorage.getItem('rp_hub_extra'), null);
 assert.equal(w.localStorage.getItem(w.RPCore.KEYS.active), null);
 const afterRestore = calls;
-await w.RPSync.operate('push', true);
-assert.equal(calls, afterRestore, 'restore pre-writes committed so the first auto upload is request-free');
+// 恢复后重建 sources 缓存：首轮自动上传不仅零请求，也不能把整库重新 gzip 一遍。
+{
+    let compressions = 0;
+    const RealCompression = w.CompressionStream;
+    w.CompressionStream = function (...args) { compressions++; return new RealCompression(...args); };
+    await w.RPSync.operate('push', true);
+    w.CompressionStream = RealCompression;
+    assert.equal(calls, afterRestore, 'restore pre-writes committed so the first auto upload is request-free');
+    assert.equal(compressions, 0, 'restore rebuilds source cache so the first auto upload recompresses nothing');
+}
 // 一锤定音：主页（非恢复页）上 store.clear() 后的增量上传必须把删除传到云端（item.clear
 // 三态分支）。恢复页写入设计上不进 journal，所以本断言必须在普通页面语境下跑；若旧桶源
 // 残留，旧键仍躺在云端分片里——恢复到任何设备都会让已删数据复活。
@@ -95,8 +103,8 @@ assert.equal(calls, afterRestore, 'restore pre-writes committed so the first aut
     w3.document.addEventListener('DOMContentLoaded', event => event.stopImmediatePropagation(), { once: true });
     for (const file of ['core.js', 'client.js']) w3.eval(await readFile(new URL('../page/' + file, import.meta.url), 'utf8'));
     w3.localStorage.setItem('rp_hub_sync_password_v1', 'roundtrip');
-    // w3 是新页面：先对齐追踪纪元并预热一次 push（恢复预写 state 的 epochs 为空必然触发
-    // 首轮 full 重建，这是已知行为），建立增量基线后才轮到 clear 增量分支登场。
+    // w3 是新页面：对齐追踪纪元（缓存里已有恢复时重建的 sources，不必全量重建），
+    // 先写入 warm 键建立增量基线，再跑 clear 增量分支。
     w3.localStorage.setItem(w.RPCore.KEYS.epoch, w.localStorage.getItem(w.RPCore.KEYS.epoch));
     const appDb = await w3.RPClient.open('RPHubDB');
     const warmTx = appDb.transaction('store', 'readwrite');

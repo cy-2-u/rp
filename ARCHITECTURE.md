@@ -18,12 +18,12 @@
 1. 外部适配脚本   ← page/config.json 的 adapter.externalUrl（仓库硬编码，不再读环境变量）
 2. 部署兜底脚本   ← page/adapter/rp-hub-v2.js（开箱即用）
 3. R2 last-good   ← rp-adapter/last-good-script-v2.js（最近一次验证通过的副本）
-→ 全部失败：主页只注入协议内核与变更追踪，同步/图片显式报错
+→ 全部失败：主页只注入协议内核与变更追踪（不注入同步/图片脚本，没有同步与图片入口）
 ```
 
 - 外部脚本必定优先：Worker 拉取（10s 超时、512KiB 上限、成功缓存 30s/失败 5s、按源 URL 键控），经 ASSETS 内联注入主页。**作者改版后的维护动作只有一个**：写新脚本 → 传到外部源，刷新即生效。
 - 轻校验：非空、大小上限、含契约标记 `RPHubExternal`。可执行代码不做字段级 schema 校验——任何字段级校验都是新的一票否决点。
-- **注入只在主页**（`/` 与 `/character`、`/novel` 等工坊页不注入）：作者把角色工坊拆成了独立页，那边没有聊天数据可同步。
+- **注入只在主页**（`/`）；`/character`、`/novel` 等工坊页不注入（那边没有聊天数据），但同样做 CDN 改写。
 - 旧版契约 v1 脚本 `page/adapter/rp-hub.js` 是旧版部署的外部脚本源存档：仅仓库保留（本地工作副本不落盘，新代码零引用、部署清单不含），勿从仓库删除——配置了 raw 地址的旧部署会断供。
 
 ### 2.2 稳定契约：window.RPHubExternal v2
@@ -89,7 +89,7 @@ end:<db>                → databaseEnd 标记
 
 - 每个源独立 4MiB 缓冲分片；**未变化分片凭原始内容摘要跳过压缩**（rawHashes 与上次对比），改一条记录只重压所在桶。
 - 小记录库不再爆分片数：5000 条小记录 67 片（逐记录布局会 5000+ 片撞 4096 上限）；300MiB 库 129 片。
-- 恢复端按 header → bucket → footer → end 顺序逐行校验（键序、内联键一致、无重复、跨桶不串），一遍语义：下载阶段已对全部分片做 sha256 校验，写冻结标记（其他标签页被 client.js 拦截写入+遮罩）→ 写屏障 → 直接应用 → 清派生索引；结构/记录问题在应用中途爆出后直接重试即可（云端无损，重试只走本地缓存）。
+- 恢复端按 header → bucket → footer → end 顺序逐行校验（键序、内联键一致、无重复、跨桶不串），一遍语义：下载阶段已对全部分片做 sha256 校验，写冻结标记（其他标签页被 client.js 拦截写入+遮罩）→ 写屏障 → 直接应用（按 store 攒批写入，每 64 条一个事务）→ 清派生索引；结构/记录问题在应用中途爆出后直接重试即可（云端无损，重试只走本地缓存）。恢复完成后从根清单的 `source:<sha256>` 字段反查全部候选源 id 重建 sources 缓存，并复用应用阶段算出的原始内容摘要（rawHashes）——首轮自动保存走增量比较，零请求且不重压整库；任一步对不上自动回退清空重建。
 - 变更日志水位（journal 自增主键）随快照同一事务持久化：后台准备只扫水位之后的新事件，成本恒定；上传成功 acknowledge 合并水位。索引失效（layout/epoch/库集变化）自动全量重建自愈。
 
 ### 3.3 端点
@@ -120,7 +120,7 @@ end:<db>                → databaseEnd 标记
 
 ## 4. 图片模块
 
-- R2 键：`rp-images/characters/<角色名>/<签名sha256>`（缩略图 `thumbs/`、墓碑 `_deleted/`）。签名 provider 恒 `sta1n`——ynai/sta1n 共享内容寻址缓存，历史键稳定；参数表与默认值在 Worker 与 images.js 双写，parity 测试断言。
+- R2 键：`rp-images/characters/<角色名>/<签名sha256>`（缩略图 `thumbs/`、墓碑 `_deleted/`）。签名 provider 恒 `sta1n`——ynai/sta1n 共享内容寻址缓存，历史键稳定；参数表与默认值在 Worker 与 images.js 双写，parity 测试断言。图库清单带 `uploaded` 时间，组内按上传时间倒序；畸形对象键跳过而不是让整库报错。
 - 生图只接受 POST（GET/HEAD 只读或 404，爬虫不扣费）；24MiB/16MiB/2MiB 有界读取；墓碑优先（删除后旧链接返回占位 SVG）。
 - 两阶段删除：先墓碑后台清理；每批 ≤15 目标（免费版 50 子请求上限内），清空角色游标续传。墓碑不参与分片回收。
 - **聊天卡片恒显原图**（懒加载 IntersectionObserver）；图库页自带按需缩略图回填（480px WebP，并发 3），与聊天互不影响。
@@ -129,7 +129,7 @@ end:<db>                → databaseEnd 标记
 ## 5. 测试
 
 ```text
-npm test          # parity + worker(48) + client + adapter + sync + images + roundtrip + author(46)
+npm test          # parity + worker(53) + client + adapter + sync + images + gallery + roundtrip + author(46) + 部署器
 npm run scale     # 300MiB 规模（RP_MIB 可调）
 npm run serve     # 本地验收服务器；RP_FIXTURE=1 时作者源站=真实作者线上版 fixture
 npm run lint      # ESLint 死代码门禁
@@ -148,14 +148,14 @@ npm run lint      # ESLint 死代码门禁
 | `tests/gallery.mjs` | 真实 gallery.html+js 端到端：认证门、分组限量渲染、搜索、查看器翻页、乐观删除、15/批分块 |
 | `tests/scale.mjs` | 300MiB：分片数、耗时、无变化零压缩、增量 |
 | `tests/serve.mjs` | 真实浏览器验收服务器（内存 R2）；`RP_FIXTURE=1` 切换真实作者 fixture |
-| `deployer/test-*.mjs` | blake3 官方向量 + 部署全流程（multipart 形状、isMod 校验、重试、更新拒绝非魔改版）；已并入 `npm test` 链 |
+| `deployer/test-*.mjs` | blake3 官方向量 + 部署全流程（multipart 形状、isMod 校验、重试、存量补齐、更新拒绝非魔改版）；已并入 `npm test` 链 |
 
 测试基建：`tests/platform.mjs`（内存 R2 桶——含定长流与条件写拒绝语义、Cache、FixedLengthStream、HTMLRewriter 桩）。
 
 ## 6. 维护约定
 
 - Worker 单文件、无构建、无 import/顶层 await；代理超时 = 8s 响应头 + 30s 正文空闲（bodyIdleGuard，proxy 与 /cdn/ 共用），慢线路长正文不断流。
-- `page/` 是唯一发布正本（12 文件，其中 `adapter/rp-hub.js` 为旧版契约存档、不参与部署）；手动部署上传其余 11 个。
+- `page/` 是唯一发布正本（本地 11 个部署文件；仓库另有 1 个旧版契约存档 `adapter/rp-hub.js`，不参与部署、本地不落盘）。
 - Worker 里的静态资产分支（`/core.js` 等直供）生产环境不可达——`_routes.json` 已把这些路径排除给 Pages 静态服务 + `_headers`；该分支仅供本地测试（tests 仿真 ASSETS 无 _routes 概念）与 _routes 配错时的兜底。
 - CDN 兜底（`/cdn/<主机>/<路径>`）：白名单 `cdn.jsdelivr.net`/`unpkg.com`/`cdn.tailwindcss.com`（TTL 24h/24h/5min），三个 HTML 入口（/、/character、/novel）的 script src 与 stylesheet href 一律改写为同源路径——作者页硬编码境外 CDN，jsdelivr 在部分网络间歇 RST 会杀死 Vue 挂载（白屏）。注入（core/client/adapter/images/sync）仍只发生在主页。新增作者 CDN 依赖时在 `CDN_HOSTS` 表加一行即可。
 - 改同步协议必须同时改 `page/_worker.js` 与 `page/core.js`，跑 `npm test`（parity 会拦双写漂移）；往 `page/` 增删部署文件必须同步 `deployer/worker.js` 的 ASSETS 清单（parity 第 7 节双向锁死）。

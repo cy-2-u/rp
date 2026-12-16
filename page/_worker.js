@@ -289,15 +289,20 @@ async function images(request, env, ctx, url) {
             do {
                 const page = await list(bucket, IMAGE, cursor, 1000);
                 for (const object of page.objects) {
-                    const parts = imageParts(object.key);
+                    let parts;
+                    try { parts = imageParts(object.key); } catch { continue; }
                     if (deleted.has(parts.name + '/' + parts.checksum)) continue;
                     if (!groups.has(parts.name)) groups.set(parts.name, []);
-                    groups.get(parts.name).push({ key: object.key, size: object.size, sizeHuman: formatBytes(object.size) });
+                    const uploaded = object.uploaded instanceof Date ? object.uploaded.toISOString() : (object.uploaded || null);
+                    groups.get(parts.name).push({ key: object.key, size: object.size, sizeHuman: formatBytes(object.size), uploaded });
                     totalBytes += object.size; totalCount++;
                 }
                 cursor = page.truncated ? page.cursor : null;
             } while (cursor);
-            const characters = [...groups.entries()].map(([name, images]) => ({ name, count: images.length, sizeHuman: formatBytes(images.reduce((sum, image) => sum + image.size, 0)), images }));
+            const characters = [...groups.entries()].map(([name, images]) => {
+                images.sort((a, b) => String(b.uploaded || '').localeCompare(String(a.uploaded || '')));
+                return { name, count: images.length, sizeHuman: formatBytes(images.reduce((sum, image) => sum + image.size, 0)), images };
+            });
             return json({ ok: true, totalCount, totalHuman: formatBytes(totalBytes), characters });
         }
         if (url.pathname === '/image/api/delete') {
@@ -434,7 +439,8 @@ async function cdn(request, env, ctx, url) {
 }
 async function proxy(request, env, ctx, url) {
     if (!['GET', 'HEAD'].includes(request.method)) throw failure('Method not allowed.', 405);
-    const path = url.pathname === '/' ? 'index.html' : ['character', 'novel'].includes(url.pathname.slice(1)) ? url.pathname.slice(1) + '/index.html' : url.pathname.slice(1);
+    const rawPath = url.pathname.slice(1);
+    const path = url.pathname === '/' ? 'index.html' : ['character', 'character/', 'novel', 'novel/'].includes(rawPath) ? rawPath.replace(/\/$/, '') + '/index.html' : rawPath;
     const target = new URL(path, AUTHOR);
     target.search = url.search;
     // 作者的 ?v=Date.now() 不参与边缘缓存键，避免每次刷新穿透。

@@ -25,10 +25,15 @@
         if (modalProgressBar) modalProgressBar.style.width = value + '%';
         if (modalProgressValue) modalProgressValue.textContent = Math.round(value) + '%';
     }
-    async function request(path, options = {}, acceptConflict = false) {
+    async function request(path, { timeoutMs, ...options } = {}, acceptConflict = false) {
+        // 超时按正文大小伸缩：6MiB 分片在慢上行下需要远超 2 分钟，固定 120s 会误杀正常上传。
+        const bodySize = options.body && typeof options.body === 'object' && typeof options.body.byteLength === 'number'
+            ? options.body.byteLength
+            : typeof options.body === 'string' ? options.body.length : 0;
+        const timeout = timeoutMs || 120000 + Math.ceil(bodySize / 10240) * 1000;
         for (let attempt = 0; ; attempt++) {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 120000);
+            const timer = setTimeout(() => controller.abort(), timeout);
             try {
                 const response = await fetch(path, { ...options, signal: controller.signal, headers: { 'x-rp-sync-password': localStorage.getItem(K.password) || '', ...options.headers } });
                 if (response.ok) return response;
@@ -247,8 +252,7 @@
     }
     class Restore {
         constructor() { this.database = null; this.seen = new Set(); this.local = new Set(); this.count = 0; }
-        async consume(row) {
-            this.count++;
+        async consume(row) {            this.count++;
             const d = this.database;
             if (row.type === 'localStorage') {
                 if (this.seen.size || d || !C.appKey(row.key) || typeof row.value !== 'string' || this.local.has(row.key)) throw C.fail('本地设置记录无效。');
@@ -266,7 +270,7 @@
                     const version = db.version + 1; db.close();
                     db = await P.open(row.name, target => { for (const def of defs) if (!target.objectStoreNames.contains(def.name)) target.createObjectStore(def.name, { ...(def.keyPath != null ? { keyPath: def.keyPath } : {}), autoIncrement: Boolean(def.autoIncrement) }); }, version);
                 }
-                this.database = { name: row.name, db, stores: new Map(defs.map(def => [def.name, { def, keys: new Set(), finished: false, array: null }])) }; return;
+                this.database = { name: row.name, db, stores: new Map(defs.map(def => [def.name, { def, keys: new Set(), finished: false, array: null, pending: [] }])) }; return;
             }
             if (row.type === 'databaseEnd') {
                 if (!d || d.name !== row.name || [...d.stores.values()].some(s => !s.finished)) throw C.fail('数据库未完整结束。');
@@ -286,6 +290,7 @@
             }
             if (row.type === 'record') { if (s.array) throw C.fail('数组记录未结束。'); await this.write(s, row.key, row.value); return; }
             if (row.type !== 'storeEnd' || s.array) throw C.fail('对象存储结束标记无效。');
+            await this.flush(s);
             {
                 const tx = d.db.transaction(row.store, 'readwrite'), store = tx.objectStore(row.store), r = store.openKeyCursor();
                 r.onsuccess = () => { const cur = r.result; if (!cur) return; if (!C.excluded(d.name, row.store, cur.key) && !s.keys.has(C.canonical(cur.key))) store.delete(cur.key); cur.continue(); };
@@ -304,8 +309,16 @@
             if (s.keys.has(token)) throw C.fail('快照包含重复键。');
             s.keys.add(token);
             if (C.excluded(this.database.name, s.def.name, key)) return;
+            // 攒批写入：每 64 条记录合并一个事务，恢复大库时事务数从逐条降到几十个。
+            s.pending.push(s.def.keyPath != null ? [value] : [value, key]);
+            if (s.pending.length >= 64) await this.flush(s);
+        }
+        async flush(s) {
+            if (!s.pending.length) return;
+            const writes = s.pending;
+            s.pending = [];
             const tx = this.database.db.transaction(s.def.name, 'readwrite'), store = tx.objectStore(s.def.name);
-            if (s.def.keyPath != null) store.put(value); else store.put(value, key);
+            for (const args of writes) store.put(...args);
             await P.txDone(tx);
         }
         async finish(expected) {
@@ -317,9 +330,9 @@
                 finally { db.close(); }
             }
         }
-        abort() { this.database?.db?.close(); }
+        abort() { if (this.database) { for (const s of this.database.stores.values()) s.pending = []; this.database.db?.close(); } }
     }
-    async function parse(packs, get, consumer, expected) {
+    async function parse(packs, get, consumer, expected, onPack) {
         let fragments = [], size = 0, lastBucket;
         const decoder = new TextDecoder('utf-8', { fatal: true });
         try {
@@ -327,6 +340,7 @@
                 if (lastBucket !== p.bucket && size) throw C.fail('跨桶记录未结束。');
                 lastBucket = p.bucket;
                 const raw = await get(p);
+                if (onPack) await onPack(p, raw);
                 let count = 0;
                 for (let offset = 0; offset < raw.length;) {
                     const end = raw.indexOf(10, offset), piece = raw.subarray(offset, end < 0 ? raw.length : end);
@@ -346,6 +360,56 @@
             await consumer.finish(expected);
         } catch (e) { consumer.abort(); throw e; }
     }
+    async function candidateSourceIds() {
+        const ids = ['localStorage'];
+        for (const dbName of Object.keys(C.STORES)) {
+            ids.push('header:' + dbName, 'end:' + dbName);
+            for (const store of C.STORES[dbName]) {
+                ids.push('footer:' + dbName + '/' + store);
+                for (let bucket = 0; bucket < 64; bucket++) ids.push('bucket:' + dbName + '/' + store + '/' + bucket);
+            }
+        }
+        return ids;
+    }
+    // 源 id → buildSnapshot 的 order 字符串（必须与 buildSnapshot 里的拼接规则逐字一致）。
+    function sourceOrder(id) {
+        if (id === 'localStorage') return '0';
+        const cut = id.indexOf(':');
+        const kind = id.slice(0, cut), rest = id.slice(cut + 1);
+        const dbNames = Object.keys(C.STORES);
+        if (kind === 'end') return '1:' + dbNames.indexOf(rest) + ':2';
+        const [dbName, store, bucket] = rest.split('/');
+        const dbIndex = dbNames.indexOf(dbName);
+        if (kind === 'header') return '1:' + dbIndex + ':0';
+        const storeIndex = C.STORES[dbName].indexOf(store);
+        if (kind === 'footer') return '1:' + dbIndex + ':1:' + storeIndex + ':2';
+        return '1:' + dbIndex + ':1:' + storeIndex + ':1:' + String(Number(bucket)).padStart(2, '0');
+    }
+    // 恢复完成后从根清单重建 sources 缓存：分片的 bucket 字段是 'source:' + sha256(源 id)，
+    // 枚举全部候选源 id 反查即可精确还原 id 与 order；rawHashes 复用应用阶段算出的原始内容摘要。
+    // 这样首轮自动上传走增量比较（零重压零请求），而不是把整库重新 canonical + gzip 一遍。
+    // 任何一步对不上（未知源/同桶分片不连续/缺摘要）返回 null，调用方回退旧的清空行为。
+    async function rebuildSources(root, rawHashes) {
+        const idByBucket = new Map();
+        for (const id of await candidateSourceIds()) idByBucket.set('source:' + await C.hash(id), id);
+        const groups = new Map();
+        let lastBucket = null;
+        for (const p of root.packs) {
+            if (p.bucket !== lastBucket) {
+                if (groups.has(p.bucket)) return null;
+                const id = idByBucket.get(p.bucket);
+                if (!id) return null;
+                groups.set(p.bucket, { id, order: sourceOrder(id), packs: [], rawHashes: [] });
+                lastBucket = p.bucket;
+            }
+            const group = groups.get(p.bucket);
+            const rawHash = rawHashes.get(p.checksum);
+            if (!rawHash) return null;
+            group.packs.push(p);
+            group.rawHashes.push(rawHash);
+        }
+        return groups;
+    }
     async function download() {
         const reply = await post({ action: 'status' });
         if (!reply.manifest) return '云端没有数据';
@@ -355,7 +419,7 @@
             await C.pool(root.packs, 6, async p => {
                 let bytes = await readCache(db, 'packs', p.checksum);
                 if (!bytes || bytes.length !== p.length || await C.hash(bytes) !== p.checksum) {
-                    bytes = await C.bounded(await request('/api/rp-sync/pack?c=' + p.checksum), C.LIMIT.pack);
+                    bytes = await C.bounded(await request('/api/rp-sync/pack?c=' + p.checksum, { timeoutMs: 600000 }), C.LIMIT.pack);
                     if (bytes.length !== p.length || await C.hash(bytes) !== p.checksum) throw C.fail('下载分片校验失败。');
                     const tx = db.transaction('packs', 'readwrite'); tx.objectStore('packs').put(bytes, p.checksum); await P.txDone(tx);
                 }
@@ -374,13 +438,34 @@
                 finally { app.close(); }
             }
             const mark = await P.dirty();
+            const rawHashes = new Map();
+            const applyTotal = Math.max(1, root.packs.length);
+            let applied = 0;
             progress(55, '正在应用云端数据…');
-            await parse(root.packs, get, new Restore(), root.entryCount);
+            await parse(root.packs, get, new Restore(), root.entryCount, async (p, raw) => {
+                rawHashes.set(p.checksum, await C.hash(raw));
+                progress(55 + Math.round(++applied / applyTotal * 40), '正在应用云端数据…');
+            });
             await P.acknowledge(mark);
-            // 恢复后本地与云端一致：预写 committed 记忆，首轮自动保存零请求。
+            // 恢复后本地与云端一致：重建 sources 缓存 + 预写 committed 记忆，
+            // 首轮自动保存零请求且不重压（增量比较直接命中旧分片）。
+            const after = await P.dirty();
+            const rebuilt = await rebuildSources(root, rawHashes);
             const tx = db.transaction(['sources', 'state'], 'readwrite');
             tx.objectStore('sources').clear();
-            tx.objectStore('state').put({ layout: 2, epoch: localStorage.getItem(K.epoch), epochs: {}, watermark: { databases: {}, intents: [] }, packs: [], totalBytes: 0, entryCount: 0, verifiedAt: Date.now(), committed: root.checksum, sweptAt: 0 }, 'snapshot');
+            if (rebuilt) for (const group of rebuilt.values()) tx.objectStore('sources').put({ packs: group.packs, rawHashes: group.rawHashes, order: group.order }, group.id);
+            tx.objectStore('state').put({
+                layout: 2,
+                epoch: localStorage.getItem(K.epoch),
+                epochs: rebuilt ? after.epochs : {},
+                watermark: rebuilt ? { databases: after.databases, intents: [] } : { databases: {}, intents: [] },
+                packs: rebuilt ? root.packs : [],
+                totalBytes: rebuilt ? root.totalBytes : 0,
+                entryCount: rebuilt ? root.entryCount : 0,
+                verifiedAt: Date.now(),
+                committed: root.checksum,
+                sweptAt: 0
+            }, 'snapshot');
             await P.txDone(tx);
             localStorage.removeItem(K.active);
             return '恢复完成';
@@ -474,11 +559,11 @@
     max-height: min(86vh, 640px);
     overflow-y: auto;
     transform: translate(-50%, -50%);
-    border: 1px solid rgba(229, 231, 235, 0.95);
-    border-radius: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.8);
+    border-radius: 20px;
     background: rgba(255, 255, 255, 0.98);
-    box-shadow: 0 24px 70px -34px rgba(15, 23, 42, 0.55);
-    padding: 18px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 24px 70px -28px rgba(15, 23, 42, 0.5), 0 4px 14px rgba(15, 23, 42, 0.08);
+    padding: 20px;
 }
 
 .rp-sync-modal__header {
@@ -536,8 +621,8 @@
     width: min(88vw, 360px);
     max-height: none;
     overflow: visible;
-    border-radius: 8px;
-    padding: 20px;
+    border-radius: 16px;
+    padding: 24px 22px;
 }
 
 .rp-sync-modal--notice .rp-sync-modal__panel {
@@ -578,6 +663,18 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 10px;
+}
+
+.rp-sync-action-button[data-action="rebuild"] {
+    grid-column: 1 / -1;
+}
+
+.rp-sync-modal__hint {
+    margin: 10px 0 0;
+    text-align: center;
+    color: #64748b;
+    font-size: 12px;
+    line-height: 1.5;
 }
 
 .rp-sync-auto-save {
@@ -672,32 +769,33 @@
 
 .rp-sync-action-button {
     min-width: 0;
-    height: 42px;
-    border: 1px solid rgba(229, 231, 235, 0.95);
+    height: 44px;
+    border: 1px solid rgba(203, 213, 225, 0.9);
     border-radius: 12px;
-    background: #fff;
-    color: #374151;
-    font-size: 15px;
-    font-weight: 800;
+    background: #f8fafc;
+    color: #334155;
+    font-size: 14.5px;
+    font-weight: 700;
     cursor: pointer;
-    transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+    transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
 }
 
 .rp-sync-action-button:hover {
-    border-color: rgba(59, 130, 246, 0.35);
-    background: #f8fafc;
+    border-color: rgba(59, 130, 246, 0.4);
+    background: #fff;
     color: #1d4ed8;
 }
 
 .rp-sync-action-button.is-primary {
-    border-color: #2563eb;
-    background: #2563eb;
+    border-color: transparent;
+    background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
     color: #fff;
+    box-shadow: 0 10px 22px -12px rgba(37, 99, 235, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 
 .rp-sync-action-button.is-primary:hover {
-    background: #1d4ed8;
-    border-color: #1d4ed8;
+    background: linear-gradient(180deg, #4b8dfa 0%, #1d4ed8 100%);
+    border-color: transparent;
     color: #fff;
 }
 
@@ -723,17 +821,17 @@
 
 .rp-sync-progress {
     width: 100%;
-    height: 8px;
+    height: 6px;
     overflow: hidden;
     border-radius: 999px;
-    background: #e5e7eb;
+    background: #e2e8f0;
 }
 
 .rp-sync-progress__bar {
     width: 0;
     height: 100%;
     border-radius: inherit;
-    background: #2563eb;
+    background: linear-gradient(90deg, #3b82f6, #60a5fa);
     transition: width 0.28s ease;
 }
 
@@ -771,25 +869,33 @@
 
 .rp-sync-modal__button {
     min-width: 78px;
-    border: 1px solid rgba(209, 213, 219, 0.95);
-    border-radius: 999px;
-    background: #fff;
-    color: #374151;
+    border: 1px solid rgba(203, 213, 225, 0.9);
+    border-radius: 10px;
+    background: #f8fafc;
+    color: #334155;
     font-size: 13px;
-    font-weight: 800;
-    padding: 8px 12px;
+    font-weight: 700;
+    padding: 9px 14px;
     cursor: pointer;
 }
 
 .rp-sync-modal__button:hover {
-    border-color: rgba(59, 130, 246, 0.35);
+    border-color: rgba(59, 130, 246, 0.4);
+    background: #fff;
     color: #1d4ed8;
 }
 
 .rp-sync-modal__button.is-primary {
-    border-color: rgba(37, 99, 235, 0.25);
-    background: #eff6ff;
-    color: #1d4ed8;
+    border-color: transparent;
+    background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+    color: #fff;
+    box-shadow: 0 8px 18px -10px rgba(37, 99, 235, 0.65);
+}
+
+.rp-sync-modal__button.is-primary:hover {
+    background: linear-gradient(180deg, #4b8dfa 0%, #1d4ed8 100%);
+    border-color: transparent;
+    color: #fff;
 }
 
 .rp-sync-password-field input {
@@ -881,45 +987,50 @@
         top: 50%;
         width: min(88vw, 360px);
         transform: translate(-50%, -50%);
-        border: 1px solid rgba(229, 231, 235, 0.95);
-        border-radius: 8px;
-        padding: 20px;
+        border: 1px solid rgba(255, 255, 255, 0.8);
+        border-radius: 16px;
+        padding: 24px 22px;
     }
 }
 `;
     const LOCK_STYLE_TEXT = `
-.rp-sync-lock{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;padding:20px;overflow:hidden;background:linear-gradient(180deg,#edf1f7 0%,#f6f8fb 52%,#f6f8fb 100%);opacity:1;transition:opacity .24s ease}
-.rp-sync-lock::before{content:"";position:absolute;inset:0 0 auto 0;height:46vh;pointer-events:none;background-image:linear-gradient(#dde3ec 1px,transparent 1px),linear-gradient(90deg,#dde3ec 1px,transparent 1px);background-size:34px 34px;opacity:.42;mask-image:linear-gradient(to bottom,#000 0%,transparent 78%)}
+.rp-sync-lock{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;padding:24px;overflow:hidden;background:radial-gradient(60rem 42rem at 12% -10%,rgba(99,102,241,.16),transparent 58%),radial-gradient(52rem 38rem at 100% 110%,rgba(59,130,246,.14),transparent 55%),linear-gradient(180deg,#eef2f8 0%,#f6f8fc 52%,#f6f8fc 100%);opacity:1;transition:opacity .26s ease}
+.rp-sync-lock::before{content:"";position:absolute;inset:0 0 auto 0;height:52vh;pointer-events:none;background-image:linear-gradient(rgba(203,213,225,.55) 1px,transparent 1px),linear-gradient(90deg,rgba(203,213,225,.55) 1px,transparent 1px);background-size:36px 36px;opacity:.5;-webkit-mask-image:linear-gradient(to bottom,#000 0%,transparent 78%);mask-image:linear-gradient(to bottom,#000 0%,transparent 78%)}
+.rp-sync-lock::after{content:"";position:absolute;left:50%;top:50%;width:min(72vw,720px);height:min(72vw,720px);transform:translate(-50%,-54%);border-radius:50%;pointer-events:none;background:radial-gradient(closest-side,rgba(37,99,235,.1),transparent 70%);filter:blur(8px)}
 .rp-sync-lock.is-leaving{opacity:0;pointer-events:none}
-.rp-sync-lock__card{position:relative;z-index:1;width:min(100%,380px);border:1px solid rgba(15,23,42,.06);border-radius:14px;background:rgba(255,255,255,.97);box-shadow:0 1px 2px rgba(15,23,42,.05),0 12px 32px -8px rgba(15,23,42,.12),0 32px 80px -24px rgba(15,23,42,.14);padding:30px 26px 24px;color:#0f172a;animation:rp-sync-lock-in .34s cubic-bezier(.2,.8,.3,1)}
-.rp-sync-lock.is-leaving .rp-sync-lock__card{transform:translateY(6px) scale(.985);transition:transform .24s ease}
-@keyframes rp-sync-lock-in{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
-.rp-sync-lock.is-error .rp-sync-lock__card{animation:rp-sync-lock-shake .36s ease}
+.rp-sync-lock__card{position:relative;z-index:1;width:min(100%,392px);border:1px solid rgba(255,255,255,.75);border-radius:20px;background:rgba(255,255,255,.96);box-shadow:0 1px 2px rgba(15,23,42,.04),0 18px 48px -16px rgba(15,23,42,.16),0 48px 120px -40px rgba(37,99,235,.22);padding:34px 30px 24px;color:#0f172a;animation:rp-sync-lock-in .38s cubic-bezier(.2,.8,.3,1)}
+.rp-sync-lock.is-leaving .rp-sync-lock__card{transform:translateY(8px) scale(.98);transition:transform .26s ease}
+@keyframes rp-sync-lock-in{from{opacity:0;transform:translateY(14px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
+.rp-sync-lock.is-error .rp-sync-lock__card{animation:rp-sync-lock-shake .38s ease}
 @keyframes rp-sync-lock-shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-7px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(3px)}}
 .rp-sync-lock__card,.rp-sync-lock__card *{box-sizing:border-box}
-.rp-sync-lock__badge{width:44px;height:44px;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;border-radius:12px;background:linear-gradient(135deg,#3b82f6,#2563eb);box-shadow:0 10px 22px -10px rgba(37,99,235,.55),inset 0 1px 0 rgba(255,255,255,.25)}
-.rp-sync-lock__badge svg{width:22px;height:22px;display:block}
-.rp-sync-lock__title{margin:0 0 8px;text-align:center;color:#0f172a;font-size:21px;line-height:1.2;font-weight:800;letter-spacing:-.01em}
-.rp-sync-lock__intro{margin:0 0 18px;text-align:center;color:#687386;font-size:13px;line-height:1.6}
+.rp-sync-lock__badge{width:48px;height:48px;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;border-radius:14px;background:linear-gradient(150deg,#4b8dfa 0%,#2563eb 55%,#1d4ed8 100%);box-shadow:0 12px 26px -10px rgba(37,99,235,.6),inset 0 1px 0 rgba(255,255,255,.3)}
+.rp-sync-lock__badge svg{width:23px;height:23px;display:block}
+.rp-sync-lock__brand{margin:0 0 6px;text-align:center;color:#94a3b8;font-size:10.5px;font-weight:800;letter-spacing:.2em;text-transform:uppercase}
+.rp-sync-lock__title{margin:0 0 8px;text-align:center;color:#0f172a;font-size:22px;line-height:1.2;font-weight:800;letter-spacing:-.02em}
+.rp-sync-lock__intro{margin:0 auto 20px;max-width:280px;text-align:center;color:#64748b;font-size:13px;line-height:1.65}
 .rp-sync-lock__intro:empty{display:none}
+.rp-sync-lock__label{display:block;margin:0 0 6px;color:#475569;font-size:12px;font-weight:700;letter-spacing:.01em}
 .rp-sync-lock__field{position:relative;display:block}
-.rp-sync-lock__field input{width:100%;border:1px solid #dde3ec;border-radius:10px;background:#fff;color:#0f172a;font-size:15px;line-height:1.4;padding:13px 46px 13px 14px;outline:none;transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}
-.rp-sync-lock__field input:focus{border-color:#9bb7f4;background:#fff;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
+.rp-sync-lock__field input{width:100%;height:48px;border:1px solid #dbe2ec;border-radius:12px;background:#f8fafc;color:#0f172a;font-size:15px;line-height:1.4;padding:0 46px 0 14px;outline:none;transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}
+.rp-sync-lock__field input:hover{border-color:#cbd5e1}
+.rp-sync-lock__field input:focus{border-color:#60a5fa;background:#fff;box-shadow:0 0 0 4px rgba(59,130,246,.14)}
 .rp-sync-lock__field input::placeholder{color:#94a3b8}
-.rp-sync-lock__toggle{position:absolute;top:50%;right:8px;transform:translateY(-50%);width:32px;height:32px;display:flex;align-items:center;justify-content:center;border:0;border-radius:8px;background:transparent;color:#94a3b8;cursor:pointer;transition:color .16s ease,background .16s ease}
+.rp-sync-lock__toggle{position:absolute;top:50%;right:8px;transform:translateY(-50%);width:34px;height:34px;display:flex;align-items:center;justify-content:center;border:0;border-radius:9px;background:transparent;color:#94a3b8;cursor:pointer;transition:color .16s ease,background .16s ease}
 .rp-sync-lock__toggle:hover{color:#2563eb;background:rgba(37,99,235,.08)}
 .rp-sync-lock__toggle:focus-visible{outline:2px solid rgba(37,99,235,.5);outline-offset:1px}
 .rp-sync-lock__toggle svg{width:18px;height:18px}
-.rp-sync-lock__error{min-height:18px;margin:8px 2px 0;color:#b91c1c;font-size:12.5px;line-height:1.5}
-.rp-sync-lock__submit{width:100%;margin-top:12px;display:flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:10px;background:linear-gradient(135deg,#3b82f6,#2563eb);color:#fff;font-size:15px;font-weight:800;padding:12px 16px;cursor:pointer;box-shadow:0 10px 24px -12px rgba(37,99,235,.6),inset 0 1px 0 rgba(255,255,255,.22);transition:filter .16s ease,transform .16s ease,box-shadow .16s ease}
-.rp-sync-lock__submit:hover{filter:brightness(1.06)}
+.rp-sync-lock__error{min-height:18px;margin:8px 2px 0;color:#dc2626;font-size:12.5px;line-height:1.5}
+.rp-sync-lock__submit{width:100%;height:46px;margin-top:10px;display:flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:12px;background:linear-gradient(180deg,#3b82f6 0%,#2563eb 100%);color:#fff;font-size:15px;font-weight:700;letter-spacing:.01em;padding:0 16px;cursor:pointer;box-shadow:0 12px 26px -12px rgba(37,99,235,.65),inset 0 1px 0 rgba(255,255,255,.22);transition:filter .16s ease,transform .16s ease,box-shadow .16s ease}
+.rp-sync-lock__submit:hover{filter:brightness(1.05)}
 .rp-sync-lock__submit:active{transform:translateY(1px);filter:brightness(.98)}
 .rp-sync-lock__submit:focus-visible{outline:2px solid rgba(29,78,216,.7);outline-offset:2px}
 .rp-sync-lock__submit:disabled{opacity:.72;cursor:wait;box-shadow:none;transform:none}
 .rp-sync-lock__spinner{width:16px;height:16px;border:2px solid rgba(255,255,255,.45);border-top-color:#fff;border-radius:50%;animation:rp-sync-lock-spin .7s linear infinite;display:none}
 .rp-sync-lock__submit.is-busy .rp-sync-lock__spinner{display:block}
 @keyframes rp-sync-lock-spin{to{transform:rotate(360deg)}}
-@media (max-width:480px){.rp-sync-lock__card{padding:24px 20px 20px;border-radius:12px}}
+.rp-sync-lock__foot{margin:16px 0 0;text-align:center;color:#94a3b8;font-size:11.5px;line-height:1.5}
+@media (max-width:480px){.rp-sync-lock{padding:18px}.rp-sync-lock__card{padding:28px 22px 20px;border-radius:16px}}
 @media (prefers-reduced-motion:reduce){.rp-sync-lock{transition:none}.rp-sync-lock__card{animation:none}.rp-sync-lock.is-leaving .rp-sync-lock__card{transition:none}.rp-sync-lock__spinner{animation-duration:1.2s}}
 `;
     const LOCK_EYE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -994,6 +1105,7 @@
                     <button type="button" class="rp-sync-action-button" data-action="pull">从云端恢复</button>
                     <button type="button" class="rp-sync-action-button" data-action="rebuild">重建本地索引</button>
                 </div>
+                <p class="rp-sync-modal__hint">上传：本机数据覆盖云端 · 恢复：云端数据覆盖本机</p>
                 <section class="rp-sync-auto-save" aria-label="自动保存">
                     <div class="rp-sync-auto-save__row">
                         <label class="rp-sync-auto-save__toggle"><input type="checkbox" data-action="auto-save-toggle"><span>自动保存</span></label>
@@ -1057,6 +1169,7 @@
     function openSyncPanel() {
         ensureModal();
         if (!running) { progress(0, '请选择同步方向。'); modalRoot.classList.remove('is-busy'); modalRoot.classList.remove('is-error'); }
+        if (rebuildButton) rebuildButton.style.display = 'none';
         renderLastSync();
         syncAutoSaveUi();
         modalRoot.classList.add('is-open');
@@ -1178,16 +1291,19 @@
         overlay.innerHTML = `
             <div class="rp-sync-lock__card">
                 <div class="rp-sync-lock__badge">${LOCK_BADGE_SVG}</div>
+                <p class="rp-sync-lock__brand">RP-HUB</p>
                 <h1 class="rp-sync-lock__title">访问验证</h1>
                 <p class="rp-sync-lock__intro"></p>
-                <form class="rp-sync-lock__form">
-                    <label class="rp-sync-lock__field">
+                <form class="rp-sync-lock__form" novalidate>
+                    <label class="rp-sync-lock__label">访问密码</label>
+                    <div class="rp-sync-lock__field">
                         <input type="password" autocomplete="current-password" aria-label="访问密码" placeholder="请输入访问密码">
                         <button type="button" class="rp-sync-lock__toggle" aria-label="显示密码"></button>
-                    </label>
+                    </div>
                     <p class="rp-sync-lock__error" aria-live="polite"></p>
                     <button type="submit" class="rp-sync-lock__submit"><span class="rp-sync-lock__spinner"></span><span>解锁</span></button>
                 </form>
+                <p class="rp-sync-lock__foot">密码仅保存在本机浏览器，用于同步与图片管理</p>
             </div>
         `;
         lockIntro = overlay.querySelector('.rp-sync-lock__intro');
@@ -1213,7 +1329,7 @@
         setTimeout(() => { try { lockFormInput.focus(); } catch { /* 焦点失败不致命 */ } }, 50);
         accessGateDone = new Promise(resolve => { submitGateResolve = resolve; });
     }
-        async function handleSyncButtonClick() {
+    async function handleSyncButtonClick() {
         await accessGateDone;
         if (checkingPassword) return;
         openSyncPanel();

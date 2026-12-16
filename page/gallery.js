@@ -16,7 +16,11 @@
     async function request(path, options = {}) {
         const response = await fetch('/image/api/' + path, { ...options, headers: { 'x-rp-sync-password': localStorage.getItem(key) || '', ...options.headers } });
         if (response.status === 401) { showAuth('请输入同步密码。'); throw Object.assign(new Error('请输入同步密码。'), { status: 401 }); }
-        if (!response.ok) throw Object.assign(new Error('请求失败：HTTP ' + response.status), { status: response.status });
+        if (!response.ok) {
+            let message = '';
+            try { message = (await response.clone().json())?.error || ''; } catch { /* 非 JSON 响应 */ }
+            throw Object.assign(new Error(message || '请求失败：HTTP ' + response.status), { status: response.status });
+        }
         return response;
     }
     function showAuth(message) {
@@ -51,7 +55,11 @@
     function render() {
         const groups = visibleGroups();
         const total = groups.reduce((sum, group) => sum + group.images.length, 0);
-        if (!total) { library.innerHTML = '<div class="empty">' + (data ? '没有图片' : '') + '</div>'; syncToolbar(); return; }
+        if (!total) {
+            const searching = Boolean(filter.value.trim());
+            library.innerHTML = '<div class="empty">' + (data ? (searching ? '没有匹配的角色' : '没有图片') : '') + '</div>';
+            syncToolbar(); return;
+        }
         const html = [];
         for (const group of groups) {
             const limit = getCharacterRenderLimit(group.name);
@@ -217,8 +225,7 @@
             if (pending.length) {
                 try {
                     for (let offset = 0; offset < pending.length; offset += 15) {
-                        const retry = await (await request('delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ keys: pending.slice(offset, offset + 15) }) })).json();
-                        if (retry.pendingCleanup?.length) break;
+                        await request('delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ keys: pending.slice(offset, offset + 15) }) });
                     }
                 } catch { /* 静默 */ }
             }

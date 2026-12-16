@@ -355,11 +355,12 @@
     document.addEventListener('click', async event => {
         const b = event.target.closest?.(ANCHORS.reroll), card = b?.closest(ANCHORS.card), current = context(card);
         if (!b || !current || !hooks.has('image-request')) return;
-        event.preventDefault(); event.stopImmediatePropagation();
-        if (b.disabled || current.busy) return;
+        if (b.disabled || current.busy) { event.preventDefault(); event.stopImmediatePropagation(); return; }
         const original = String(current.message.content || ''), index = describeCard(card).occurrenceIndex;
         const match = window.RPHubCardUtils?.findUnprotectedMatches(original, window.RPHubUtils?.getImageTagRegex())?.[index];
+        // 解析不到槽位/保存句柄时不拦截：把点击交回作者自己的重掷逻辑，避免按钮变死键。
         if (!match || !chatSave) return;
+        event.preventDefault(); event.stopImmediatePropagation();
         const tags = match[1].split(',').map(t => t.trim()).filter(Boolean);
         if (tags.length < 2) return;
         const i = Math.floor(Math.random() * (tags.length - 1)); [tags[i], tags[i + 1]] = [tags[i + 1], tags[i]];

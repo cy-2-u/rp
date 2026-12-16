@@ -236,7 +236,29 @@ async function cfApi(token, path, init) {
 }
 
 function cfErrorText(errors) {
-  return errors.map(e => (e && e.message) ? String(e.message) : JSON.stringify(e)).join('; ') || '未知错误';
+  const text = errors.map(e => (e && e.message) ? String(e.message) : JSON.stringify(e)).join('; ') || '未知错误';
+  return /authentication error|unauthorized|not authorized|forbidden|permission/i.test(text)
+    ? text + '（令牌权限不足：请按「创建令牌」教程用「编辑 Cloudflare Workers」模板重新创建令牌）'
+    : text;
+}
+
+async function resolveAccount(token) {
+  const acc = await cfApi(token, '/accounts');
+  if (!acc.ok || !Array.isArray(acc.result) || acc.result.length === 0) {
+    const detail = cfErrorText(acc.errors);
+    return { error: '令牌无效或没有可访问的账号。' + (detail && detail !== '未知错误' ? ' ' + detail : '') };
+  }
+  return { accountId: acc.result[0].id };
+}
+
+// 自动生成的访问密码：去掉 0/o/1/l/i 等易混淆字符，14 位约 70 bit 熵。
+function generatePassword() {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = new Uint8Array(14);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (const b of bytes) out += alphabet[b % alphabet.length];
+  return out;
 }
 
 function randomSuffix(n) {
@@ -322,10 +344,11 @@ async function uploadDeployment(token, accountId, projectName, workerBytes, asse
     });
     if (!up.ok) return { error: '上传资产失败：' + cfErrorText(up.errors) };
   }
-  await cfApi(token, `/pages/assets/upsert-hashes`, {
+  const upsert = await cfApi(token, `/pages/assets/upsert-hashes`, {
     method: 'POST', headers: { Authorization: 'Bearer ' + jwt, 'Content-Type': 'application/json' },
     body: JSON.stringify({ hashes: [...assetHashes.values()] }),
   });
+  if (!upsert.ok) return { error: '登记资产失败：' + cfErrorText(upsert.errors) };
   const boundary = '----rphubdeploy' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const enc = new TextEncoder();
   const chunks = [];
@@ -368,6 +391,10 @@ async function pollDeployment(token, accountId, projectName, depId) {
     const wait = Math.min(DEPLOY_POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
     await new Promise(r => setTimeout(r, wait));
     const st = await cfApi(token, `/accounts/${accountId}/pages/projects/${projectName}/deployments/${depId}`);
+    // 4xx（429 除外）是权限/参数错误，继续轮询只会拖满 30 秒
+    if (!st.ok && st.status >= 400 && st.status < 500 && st.status !== 429) {
+      return '读取部署状态失败：' + cfErrorText(st.errors);
+    }
     if (!st.ok || !st.result || !st.result.latest_stage) continue;
     const ls = st.result.latest_stage;
     if (ls.name === 'deploy' && ls.status === 'success') return null;
@@ -387,119 +414,148 @@ function rateLimited(ip) {
   return rec.n > 10;
 }
 
+// 确保共享桶存在（只为会写入 R2 绑定的部署调用）。返回 null 表示就绪，否则返回 { error, code? }。
+async function ensureBucket(token, accountId) {
+  const detect = await cfApi(token, `/accounts/${accountId}/r2/buckets/${R2_NAME}`);
+  if (detect.ok) return null;
+  const created = await cfApi(token, `/accounts/${accountId}/r2/buckets`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: R2_NAME }),
+  });
+  if (created.ok) return null;
+  const msg = cfErrorText(created.errors);
+  if (/exist/i.test(msg)) return null;
+  if (/r2|object storage|subscri|not.*enabl|activat|purchase/i.test(msg)) {
+    return { error: 'R2 尚未在该账号开通：' + msg, code: 'R2_NOT_ENABLED' };
+  }
+  return { error: '创建 R2 存储桶失败：' + msg };
+}
+
+async function deployAndPoll(token, accountId, projectName, files, deployDomain) {
+  const dep = await uploadDeployment(token, accountId, projectName, files.workerBytes, files.assetFiles);
+  if (dep.error) return { error: dep.error };
+  const pollErr = await pollDeployment(token, accountId, projectName, dep.id);
+  if (pollErr) return { error: pollErr };
+  return { url: `https://${deployDomain}` };
+}
+
 async function handleDeploy(request, origin) {
   let body;
   try { body = await readJsonBody(request); } catch (e) { return requestBodyError(e, origin); }
   const token = String((body && body.token) || '').trim();
-  const password = String((body && body.password) || '');
+  const passwordInput = String((body && body.password) || '');
   const projectName = sanitizeProjectName(body && body.projectName);
-  if (!token || !password) return json({ ok: false, error: '请填写令牌和密码。' }, 200, origin);
+  if (!token) return json({ ok: false, error: '请填写令牌。' }, 200, origin);
   if (!projectName) return json({ ok: false, error: '请填写项目名。' }, 200, origin);
   if (!/^[a-z0-9][a-z0-9-]*$/.test(projectName)) {
     return json({ ok: false, error: '项目名只能包含小写字母、数字和连字符。' }, 200, origin);
   }
 
-  const acc = await cfApi(token, '/accounts');
-  if (!acc.ok || !Array.isArray(acc.result) || acc.result.length === 0) {
-    return json({ ok: false, error: '令牌无效或没有可访问的账号。' }, 200, origin);
-  }
-  const accountId = acc.result[0].id;
+  const account = await resolveAccount(token);
+  if (account.error) return json({ ok: false, error: account.error }, 200, origin);
+  const accountId = account.accountId;
+
+  // 与项目/桶探测并行拉取部署文件（账号解析完成后启动，保证第一步始终是 /accounts）
+  const filesPromise = fetchDeployFiles();
 
   let projectNameFinal = projectName;
-  // fresh：项目是本次请求新建的（POST 成功或换后缀重试成功）；probe 到的存量项目为 false。
-  let fresh = true;
-  let project = await cfApi(token, `/accounts/${accountId}/pages/projects`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: projectNameFinal, production_branch: 'main' }),
-  });
-  if (!project.ok) {
-    const msg = cfErrorText(project.errors);
-    if (/exist/i.test(msg)) {
-      const probe = await cfApi(token, `/accounts/${accountId}/pages/projects/${projectNameFinal}`);
-      if (!probe.ok) {
-
-        let created = null;
-        for (let attempt = 0; attempt < 3 && !created; attempt++) {
+  // 先探测：项目是否已存在。全新安装在建项目之前先确保 R2 就绪，
+  // R2 未开通时直接报错，不在账号里留下半成品项目。
+  let project = null;
+  let fresh = false;
+  const probe = await cfApi(token, `/accounts/${accountId}/pages/projects/${projectNameFinal}`);
+  if (probe.ok) {
+    project = probe.result;
+  } else if (probe.status !== 404) {
+    // 探测失败 ≠ 项目不存在：权限/网络错误直接报，避免继续建项目留下垃圾
+    return json({ ok: false, error: '读取项目失败：' + cfErrorText(probe.errors) }, 200, origin);
+  } else {
+    const bucketErr = await ensureBucket(token, accountId);
+    if (bucketErr) return json({ ok: false, error: bucketErr.error, code: bucketErr.code }, 200, origin);
+    const created = await cfApi(token, `/accounts/${accountId}/pages/projects`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: projectNameFinal, production_branch: 'main' }),
+    });
+    if (created.ok) {
+      project = created.result;
+      fresh = true;
+    } else {
+      const msg = cfErrorText(created.errors);
+      if (!/exist/i.test(msg)) {
+        return json({ ok: false, error: '创建项目失败：' + msg }, 200, origin);
+      }
+      const recheck = await cfApi(token, `/accounts/${accountId}/pages/projects/${projectNameFinal}`);
+      if (recheck.ok) {
+        // 竞态：探测失败后项目又被看到（并发创建等），按存量处理
+        project = recheck.result;
+      } else {
+        let retried = null;
+        for (let attempt = 0; attempt < 3 && !retried; attempt++) {
           projectNameFinal = (projectName + '-' + randomSuffix(4)).slice(0, 30);
           const retry = await cfApi(token, `/accounts/${accountId}/pages/projects`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name: projectNameFinal, production_branch: 'main' }),
           });
-          if (retry.ok) created = retry;
+          if (retry.ok) retried = retry;
           else if (!/exist/i.test(cfErrorText(retry.errors))) {
             return json({ ok: false, error: '创建项目失败：' + cfErrorText(retry.errors) }, 200, origin);
           }
         }
-        if (!created) return json({ ok: false, error: '项目名多次重名，请换个项目名再试。' }, 200, origin);
-        project = created;
-      } else {
-        project = probe;
-        fresh = false;
+        if (!retried) return json({ ok: false, error: '项目名多次重名，请换个项目名再试。' }, 200, origin);
+        project = retried.result;
+        fresh = true;
       }
-    } else {
-      return json({ ok: false, error: '创建项目失败：' + msg }, 200, origin);
     }
   }
 
-  const files = await fetchDeployFiles();
+  const files = await filesPromise;
   if (files.error) return json({ ok: false, error: files.error }, 200, origin);
 
-  const deployDomain = projectDomain(project.result, projectNameFinal);
-  const applyConfig = () => cfApi(token, `/accounts/${accountId}/pages/projects/${projectNameFinal}`, {
-    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      deployment_configs: {
-        production: {
-          env_vars: { [PASSWORD_VAR]: { type: 'plain_text', value: password } },
-          r2_buckets: { [R2_BINDING]: { name: R2_NAME } },
-        },
-      },
-    }),
-  });
-  const finish = async (mode) => {
-    const dep = await uploadDeployment(token, accountId, projectNameFinal, files.workerBytes, files.assetFiles);
-    if (dep.error) return json({ ok: false, error: dep.error }, 200, origin);
-    const pollErr = await pollDeployment(token, accountId, projectNameFinal, dep.id);
-    if (pollErr) return json({ ok: false, error: pollErr }, 200, origin);
-    return json({ ok: true, url: `https://${deployDomain}`, projectName: projectNameFinal, subdomain: deployDomain, mode }, 200, origin);
+  const deployDomain = projectDomain(project, projectNameFinal);
+  const finish = async (mode, passwordApplied, generatedPassword) => {
+    const deployed = await deployAndPoll(token, accountId, projectNameFinal, files, deployDomain);
+    if (deployed.error) return json({ ok: false, error: deployed.error }, 200, origin);
+    const payload = {
+      ok: true,
+      url: deployed.url,
+      projectName: projectNameFinal,
+      subdomain: deployDomain,
+      mode,
+      passwordApplied,
+    };
+    if (generatedPassword) payload.password = generatedPassword;
+    return json(payload, 200, origin);
   };
 
-  // 存量项目（部署页对已存在项目重跑）：只重新上传文件，不 PATCH 配置也不建桶——
-  // 部署器常量指向共享桶 rphub，对自建桶项目（如 zhao/zhaox）重绑会把 RP_SYNC_R2
-  // 指到错误桶上。密码与绑定保持用户已设值，与 /api/update 语义一致。
-  if (!fresh) return finish('update');
+  const prod = (project && project.deployment_configs && project.deployment_configs.production) || {};
+  const hasPw = Boolean(prod.env_vars && prod.env_vars[PASSWORD_VAR]);
+  const hasR2 = Boolean(prod.r2_buckets && prod.r2_buckets[R2_BINDING]);
 
-  const r2Detect = await cfApi(token, `/accounts/${accountId}/r2/buckets/${R2_NAME}`);
-  const r2Exists = r2Detect.ok;
+  // 存量魔改版项目（部署页对已存在项目重跑）：只重新上传文件，零 PATCH 零建桶——
+  // 密码与绑定保持用户已设值（如自建桶项目 zhao/zhaox），与 /api/update 语义一致。
+  if (!fresh && hasPw && hasR2) return finish('update', false);
 
-  if (r2Exists) {
-    // 新建项目 + 共享桶已在：跳过建桶，但仍必须写入密码与绑定。
-    const patched = await applyConfig();
-    if (!patched.ok) return json({ ok: false, error: '配置绑定失败：' + cfErrorText(patched.errors) }, 200, origin);
-    return finish('full');
+  // 全新安装，或存量项目缺密码/R2 绑定（半失败残留、手动建过的项目）：补齐缺失项。
+  // PATCH 为深合并（只补缺失键，不覆盖已有键值），避免「部署成功却没有 R2」的静默残废。
+  if (!fresh && !hasR2) {
+    const bucketErr = await ensureBucket(token, accountId);
+    if (bucketErr) return json({ ok: false, error: bucketErr.error, code: bucketErr.code }, 200, origin);
   }
-
-  const dep1 = await uploadDeployment(token, accountId, projectNameFinal, files.workerBytes, files.assetFiles);
-  if (dep1.error) return json({ ok: false, error: dep1.error }, 200, origin);
-
-  const created = await cfApi(token, `/accounts/${accountId}/r2/buckets`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: R2_NAME }),
+  const production = {};
+  let generatedPassword = '';
+  if (!hasPw) {
+    // 密码留空时自动生成随机密码并随响应回传一次，新手只需填令牌与项目名
+    const password = passwordInput || (generatedPassword = generatePassword());
+    production.env_vars = { [PASSWORD_VAR]: { type: 'plain_text', value: password } };
+  }
+  if (!hasR2) production.r2_buckets = { [R2_BINDING]: { name: R2_NAME } };
+  const patched = await cfApi(token, `/accounts/${accountId}/pages/projects/${projectNameFinal}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deployment_configs: { production } }),
   });
-  if (!created.ok) {
-    const msg = cfErrorText(created.errors);
-    if (!/exist/i.test(msg)) {
-      if (/r2|object storage|subscri|not.*enabl|activat|purchase/i.test(msg)) {
-        return json({ ok: false, error: 'R2 尚未在该账号开通：' + msg, code: 'R2_NOT_ENABLED' }, 200, origin);
-      }
-      return json({ ok: false, error: '创建 R2 存储桶失败：' + msg }, 200, origin);
-    }
-  }
-
-  const patched = await applyConfig();
   if (!patched.ok) return json({ ok: false, error: '配置绑定失败：' + cfErrorText(patched.errors) }, 200, origin);
 
-  return finish('full');
+  return finish('full', !hasPw, generatedPassword || undefined);
 }
 
 async function handleProjectConfig(request, origin) {
@@ -510,11 +566,9 @@ async function handleProjectConfig(request, origin) {
   if (!token) return json({ ok: false, error: '请填写令牌。' }, 200, origin);
   if (!projectName) return json({ ok: false, error: '缺少项目名。' }, 200, origin);
 
-  const acc = await cfApi(token, '/accounts');
-  if (!acc.ok || !Array.isArray(acc.result) || acc.result.length === 0) {
-    return json({ ok: false, error: '令牌无效或没有可访问的账号。' }, 200, origin);
-  }
-  const accountId = acc.result[0].id;
+  const account = await resolveAccount(token);
+  if (account.error) return json({ ok: false, error: account.error }, 200, origin);
+  const accountId = account.accountId;
 
   const probe = await cfApi(token, `/accounts/${accountId}/pages/projects/${projectName}`);
   if (!probe.ok) return json({ ok: false, error: '读取项目配置失败：' + cfErrorText(probe.errors) }, 200, origin);
@@ -527,11 +581,9 @@ async function handleProjects(request, origin) {
   const token = String((body && body.token) || '').trim();
   if (!token) return json({ ok: false, error: '请填写令牌。' }, 200, origin);
 
-  const acc = await cfApi(token, '/accounts');
-  if (!acc.ok || !Array.isArray(acc.result) || acc.result.length === 0) {
-    return json({ ok: false, error: '令牌无效或没有可访问的账号。' }, 200, origin);
-  }
-  const accountId = acc.result[0].id;
+  const account = await resolveAccount(token);
+  if (account.error) return json({ ok: false, error: account.error }, 200, origin);
+  const accountId = account.accountId;
 
   const list = await cfApi(token, `/accounts/${accountId}/pages/projects`);
   if (!list.ok || !Array.isArray(list.result)) {
@@ -553,11 +605,9 @@ async function handleUpdate(request, origin) {
   if (!token) return json({ ok: false, error: '请填写令牌。' }, 200, origin);
   if (!projectName) return json({ ok: false, error: '缺少项目名。' }, 200, origin);
 
-  const acc = await cfApi(token, '/accounts');
-  if (!acc.ok || !Array.isArray(acc.result) || acc.result.length === 0) {
-    return json({ ok: false, error: '令牌无效或没有可访问的账号。' }, 200, origin);
-  }
-  const accountId = acc.result[0].id;
+  const account = await resolveAccount(token);
+  if (account.error) return json({ ok: false, error: account.error }, 200, origin);
+  const accountId = account.accountId;
 
   const probe = await cfApi(token, `/accounts/${accountId}/pages/projects/${projectName}`);
   if (!probe.ok) return json({ ok: false, error: '读取项目配置失败：' + cfErrorText(probe.errors) }, 200, origin);
@@ -570,11 +620,9 @@ async function handleUpdate(request, origin) {
   if (files.error) return json({ ok: false, error: files.error }, 200, origin);
 
   const deployDomain = projectDomain(probe.result, projectName);
-  const dep = await uploadDeployment(token, accountId, projectName, files.workerBytes, files.assetFiles);
-  if (dep.error) return json({ ok: false, error: dep.error }, 200, origin);
-  const pollErr = await pollDeployment(token, accountId, projectName, dep.id);
-  if (pollErr) return json({ ok: false, error: pollErr }, 200, origin);
-  return json({ ok: true, url: `https://${deployDomain}`, projectName }, 200, origin);
+  const deployed = await deployAndPoll(token, accountId, projectName, files, deployDomain);
+  if (deployed.error) return json({ ok: false, error: deployed.error }, 200, origin);
+  return json({ ok: true, url: deployed.url, projectName }, 200, origin);
 }
 
 export default {
