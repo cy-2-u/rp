@@ -42,6 +42,26 @@ check((await call(path, { method: 'PUT', body: bytes })).status === 204, 'known-
 check((await call(path, { method: 'PUT', body: bytes })).status === 204, 'conditional duplicate upload');
 check((await post({ action: 'commit', manifest: root })).status === 200, 'commit');
 check((await post({ action: 'commit', manifest: root })).status === 200, 'idempotent commit');
+// 真实 R2 的 list 默认省略 customMetadata；新增分片超过 6 个时 commit 走 list 分支，
+// 必须显式 include，否则每个新分片都会被误判为缺失，客户端补传三轮后失败。
+{
+    const extra = [];
+    for (let i = 0; i < 7; i++) {
+        const data = await C.compress(new TextEncoder().encode(JSON.stringify({ type: 'localStorage', key: 'rp_hub_extra_' + i, value: String(i) }) + '\n'));
+        const sum = await C.hash(data);
+        extra.push({ data, pack: { bucket: 'test', checksum: sum, length: data.length, entries: 1 } });
+    }
+    const packs = [pack, ...extra.map(x => x.pack)];
+    const root2 = { format: C.FORMAT, compression: 'gzip', version: 2, updatedAt: Date.now(), packs, totalBytes: packs.reduce((n, p) => n + p.length, 0), entryCount: packs.reduce((n, p) => n + p.entries, 0) };
+    root2.checksum = await C.hash(C.checksumSource(root2));
+    const missingMore = await post({ action: 'commit', manifest: root2 });
+    check(missingMore.status === 409 && (await missingMore.json()).missing.length === 7, 'more than six changed packs reported missing');
+    for (const item of extra) {
+        const uploadPath = '/api/rp-sync/pack?' + new URLSearchParams({ checksum: item.pack.checksum, length: String(item.pack.length), entries: '1' });
+        check((await call(uploadPath, { method: 'PUT', body: item.data })).status === 204, 'upload extra pack');
+    }
+    check((await post({ action: 'commit', manifest: root2 })).status === 200, 'commit with more than six changed packs uses list metadata');
+}
 const download = await call('/api/rp-sync/pack?c=' + checksum);
 check(download.headers.get('cache-control').startsWith('private'), 'private fresh download');
 check(await C.hash(await download.arrayBuffer()) === checksum, 'download checksum');

@@ -67,12 +67,20 @@ export class Bucket {
         if (keys.length > 1000) throw new Error('R2 delete limit');
         for (const key of keys) this.objects.delete(key);
     }
-    async list({ prefix = '', cursor, limit = 1000 } = {}) {
+    async list({ prefix = '', cursor, limit = 1000, include = [] } = {}) {
         this.check('list', prefix);
         if (limit < 1 || limit > 1000) throw new Error('R2 list limit');
         const rows = [...this.objects.values()].filter(e => e.key.startsWith(prefix) && (!cursor || e.key > cursor)).sort((a, b) => a.key < b.key ? -1 : 1);
         const selected = rows.slice(0, limit), truncated = rows.length > limit;
-        return { objects: selected.map(e => this.meta(e)), truncated, cursor: truncated ? selected.at(-1).key : undefined };
+        // 与真实 R2 一致：list 默认不返回 httpMetadata/customMetadata，需显式 include。
+        const fields = new Set(include);
+        const objects = selected.map(e => {
+            const meta = this.meta(e);
+            if (!fields.has('customMetadata')) delete meta.customMetadata;
+            if (!fields.has('httpMetadata')) delete meta.httpMetadata;
+            return meta;
+        });
+        return { objects, truncated, cursor: truncated ? selected.at(-1).key : undefined };
     }
 }
 

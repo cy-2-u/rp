@@ -140,8 +140,8 @@ async function current(bucket) {
     const object = await bucket.get(ROOT);
     return object ? { root: normalizeManifest(await readJson(object)), etag: object.etag } : { root: null, etag: null };
 }
-async function list(bucket, prefix, cursor, limit = 1000) {
-    const page = await bucket.list({ prefix, cursor: cursor || undefined, limit });
+async function list(bucket, prefix, cursor, limit = 1000, include) {
+    const page = await bucket.list({ prefix, cursor: cursor || undefined, limit, ...(include ? { include } : {}) });
     if (page.truncated && (!page.cursor || page.cursor === cursor)) throw failure('存储列表无法继续，请重试。', 503);
     return page;
 }
@@ -160,14 +160,15 @@ async function commit(bucket, incoming) {
     const stored = new Map();
     if (changed.length <= 6) {
         await pool(changed, 6, async p => { const head = await bucket.head(PACKS + p.checksum + '.bin'); if (head) stored.set(p.checksum, head); });
-    } else {
-        let cursor;
-        do {
-            const page = await list(bucket, PACKS, cursor);
-            for (const object of page.objects) stored.set(object.key.slice(PACKS.length, -4), object);
-            cursor = page.truncated ? page.cursor : null;
-        } while (cursor);
-    }
+        } else {
+            let cursor;
+            do {
+                // list 默认省略 customMetadata，必须显式 include 才能核对 entries。
+                const page = await list(bucket, PACKS, cursor, 1000, ['customMetadata']);
+                for (const object of page.objects) stored.set(object.key.slice(PACKS.length, -4), object);
+                cursor = page.truncated ? page.cursor : null;
+            } while (cursor);
+        }
     const missing = changed.filter(p => {
         const old = stored.get(p.checksum);
         return !old || old.size !== p.length || Number(old.customMetadata?.entries) !== p.entries;
