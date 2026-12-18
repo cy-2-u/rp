@@ -246,8 +246,10 @@
             // 中断上传留下的孤儿分片（宽限 1 小时，正在进行的上传不受影响）。
             if (reclaimed > 0 || Date.now() - snapshot.sweptAt >= 86400000) {
                 progress(95, '正在清理孤儿分片…');
-                snapshot.sweptAt = Date.now();
-                await sweepAll();
+                try {
+                    await sweepAll();
+                    snapshot.sweptAt = Date.now();
+                } catch { /* 清理失败不影响上传结果，下次上传再试 */ }
             }
             const tx = db.transaction('state', 'readwrite'); tx.objectStore('state').put(snapshot, 'snapshot'); await P.txDone(tx);
             await P.acknowledge(snapshot.watermark);

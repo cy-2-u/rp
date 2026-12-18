@@ -162,7 +162,14 @@ db.close(); w.close(); await ctx.drain();
     const dom2 = new JSDOM('<!doctype html><html data-rp-sync-restore><head></head><body></body></html>', { url: 'https://test.local/sync-restore', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: new VirtualConsole() });
     const w2 = dom2.window;
     for (const name of ['IDBFactory', 'IDBDatabase', 'IDBObjectStore', 'IDBCursor', 'IDBTransaction', 'IDBKeyRange']) w2[name] = idb[name];
-    Object.assign(w2, { indexedDB: new idb.IDBFactory(), TextEncoder, TextDecoder, CompressionStream, DecompressionStream, Blob, structuredClone, AbortController, RPHubExternal: { version: 2, flush: async () => ({ ok: true }) }, fetch: (path, init) => worker.fetch(new Request(new URL(path, 'https://test.local'), init), emptyEnv, emptyCtx) });
+    let sweepBlocked = 0;
+    Object.assign(w2, { indexedDB: new idb.IDBFactory(), TextEncoder, TextDecoder, CompressionStream, DecompressionStream, Blob, structuredClone, AbortController, RPHubExternal: { version: 2, flush: async () => ({ ok: true }) }, fetch: (path, init) => {
+        if (init?.method === 'POST' && typeof init.body === 'string' && JSON.parse(init.body).action === 'sweep') {
+            sweepBlocked++;
+            return new Response(JSON.stringify({ error: 'injected sweep failure' }), { status: 400, headers: { 'content-type': 'application/json' } });
+        }
+        return worker.fetch(new Request(new URL(path, 'https://test.local'), init), emptyEnv, emptyCtx);
+    } });
     Object.defineProperty(w2, 'crypto', { value: globalThis.crypto });
     w2.document.addEventListener('DOMContentLoaded', event => event.stopImmediatePropagation(), { once: true });
     for (const file of ['core.js', 'client.js']) w2.eval(await readFile(new URL('../page/' + file, import.meta.url), 'utf8'));
@@ -170,6 +177,7 @@ db.close(); w.close(); await ctx.drain();
     w2.eval(await readFile(new URL('../page/sync.js', import.meta.url), 'utf8'));
     await w2.RPSync.operate('push');
     assert.equal(w2.RPSync.getState().text, '上传完成');
+    assert.ok(sweepBlocked > 0, 'sweep 失败不应让已提交的上传报错');
     const manifest = JSON.parse(new TextDecoder().decode(emptyBucket.objects.get('rp-sync/v2/manifest.json').bytes));
     assert.equal(manifest.entryCount, 0, '空实例上传的清单条目数为 0');
     assert.equal(manifest.packs.length, 0, '空实例上传无分片');
