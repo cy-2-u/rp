@@ -150,4 +150,52 @@ check(outbound.at(-1).init.method === 'HEAD', 'proxy forwards HEAD without downl
 await ctx.drain();
 const started = performance.now();
 for (let i = 0; i < 100; i++) await post({ action: 'status' });
+// 适配脚本链：external → last-good → bundled。last-good 必须压过随部署发布的 bundled，
+// 否则一次旧版内置脚本就会覆盖掉线上已验证的新脚本。
+const extScript = '// external\nwindow.RPHubExternal = { version: 2 };';
+const goodScript = '// last-good\nwindow.RPHubExternal = { version: 2 };';
+const bundledScript = '// bundled\nwindow.RPHubExternal = { version: 2 };';
+async function adapterProbe({ external = '', failExternal = false, bundled = '', lastGood = '' } = {}) {
+    const r2 = new Bucket();
+    if (lastGood) await r2.put('rp-adapter/last-good-script-v2.js', lastGood);
+    const assets = [];
+    const env2 = {
+        RP_SYNC_R2: r2,
+        ASSETS: { async fetch(request) {
+            const p = new URL(request.url).pathname;
+            if (p === '/config.json') return Response.json({ adapter: { externalUrl: external || failExternal ? 'https://adapter.test/rp-hub-v2.js' : '' }, image: {} });
+            assets.push(p);
+            return p === '/adapter/rp-hub-v2.js' && bundled ? new Response(bundled) : new Response('', { status: 404 });
+        } }
+    };
+    const previous = globalThis.fetch;
+    if (external || failExternal) {
+        globalThis.fetch = async input => {
+            if (String(input) !== 'https://adapter.test/rp-hub-v2.js') throw new Error('unexpected adapter fetch: ' + input);
+            return failExternal ? new Response('', { status: 502 }) : new Response(external);
+        };
+    }
+    try {
+        const ctx2 = context();
+        const response = await worker.fetch(new Request('https://test.local/__rphub/adapter.json'), env2, ctx2);
+        const body = await response.json();
+        await ctx2.drain();
+        const saved = r2.objects.get('rp-adapter/last-good-script-v2.js');
+        return { status: response.status, body, saved: saved ? new TextDecoder().decode(saved.bytes) : null, assets };
+    } finally { globalThis.fetch = previous; }
+}
+const extProbe = await adapterProbe({ external: extScript, bundled: bundledScript, lastGood: goodScript });
+check(extProbe.status === 200 && extProbe.body.origin === 'external', 'adapter external wins when available');
+check(extProbe.saved === extScript, 'successful external refreshes R2 last-good');
+const goodProbe = await adapterProbe({ failExternal: true, bundled: bundledScript, lastGood: goodScript });
+check(goodProbe.status === 200 && goodProbe.body.origin === 'last-good', 'adapter falls back to last-good before bundled');
+check(!goodProbe.assets.includes('/adapter/rp-hub-v2.js'), 'bundled asset is not fetched when last-good works');
+check(goodProbe.saved === goodScript, 'last-good fallback does not rewrite itself');
+const noExternalProbe = await adapterProbe({ bundled: bundledScript, lastGood: goodScript });
+check(noExternalProbe.body.origin === 'last-good', 'empty externalUrl still prefers last-good over bundled');
+const seedProbe = await adapterProbe({ failExternal: true, bundled: bundledScript, lastGood: '// corrupt' });
+check(seedProbe.status === 200 && seedProbe.body.origin === 'bundled', 'adapter falls back to bundled when last-good is invalid');
+check(seedProbe.saved === bundledScript, 'successful bundled seeds R2 last-good');
+const noneProbe = await adapterProbe({ failExternal: true });
+check(noneProbe.status === 503 && noneProbe.body.ok === false, 'all adapter sources failing returns 503');
 console.log(JSON.stringify({ checks, status100WallMs: Math.round((performance.now() - started) * 100) / 100, r2: bucket.calls, outbound: outbound.length, note: 'Local wall time includes simulator work; not Cloudflare CPU.' }));

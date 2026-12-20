@@ -35,8 +35,8 @@
 
 ```
 1. 外部适配脚本   ← page/config.json 的 adapter.externalUrl（如 GitHub Raw）
-2. 部署兜底脚本   ← page/adapter/rp-hub-v2.js（随部署发布，开箱即用）
-3. R2 last-good   ← 最近一次验证通过脚本的副本（外部源故障时兜底）
+2. R2 last-good   ← 最近一次验证通过脚本的副本（外部源故障时优先兜底）
+3. 部署兜底脚本   ← page/adapter/rp-hub-v2.js（随部署发布，开箱即用）
 → 全部失败：主页只注入协议内核与变更追踪，不注入同步/图片脚本（没有同步与图片入口）
 ```
 
@@ -70,7 +70,7 @@
 
 ### 配置（page/config.json）
 
-- `adapter.externalUrl`：外部适配脚本 URL，留空则使用部署兜底脚本。
+- `adapter.externalUrl`：外部适配脚本 URL，留空则按 R2 last-good → 部署兜底脚本顺序取用。
 - `image.ynai`：YNAI 中转端点（base/modelsPath/generatePath/defaultModel）。
 
 ### 在线自检

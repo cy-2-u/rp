@@ -102,8 +102,8 @@ async function adapter(env, ctx) {
     const loading = (async () => {
         const sources = [
             ...(url ? [['external', () => fetch(url, { signal: AbortSignal.timeout(10000) })]] : []),
-            ['bundled', () => asset(env, '/adapter/rp-hub-v2.js')],
-            ['last-good', () => env.RP_SYNC_R2?.get('rp-adapter/last-good-script-v2.js')]
+            ['last-good', () => env.RP_SYNC_R2?.get('rp-adapter/last-good-script-v2.js')],
+            ['bundled', () => asset(env, '/adapter/rp-hub-v2.js')]
         ];
         for (const [origin, get] of sources) {
             try {

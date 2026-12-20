@@ -16,12 +16,13 @@
 
 ```
 1. 外部适配脚本   ← page/config.json 的 adapter.externalUrl（仓库硬编码，不再读环境变量）
-2. 部署兜底脚本   ← page/adapter/rp-hub-v2.js（开箱即用）
-3. R2 last-good   ← rp-adapter/last-good-script-v2.js（最近一次验证通过的副本）
+2. R2 last-good   ← rp-adapter/last-good-script-v2.js（最近一次验证通过的副本）
+3. 部署兜底脚本   ← page/adapter/rp-hub-v2.js（开箱即用）
 → 全部失败：主页只注入协议内核与变更追踪（不注入同步/图片脚本，没有同步与图片入口）
 ```
 
 - 外部脚本必定优先：Worker 拉取（10s 超时、512KiB 上限、成功缓存 30s/失败 5s、按源 URL 键控），经 ASSETS 内联注入主页。**作者改版后的维护动作只有一个**：写新脚本 → 传到外部源，刷新即生效。
+- 外部源失败时先读 R2 last-good，最后才用随部署发布的 bundled 脚本；任一新脚本校验通过后都会在后台刷新 last-good，避免旧内置脚本回退覆盖已验证版本。
 - 轻校验：非空、大小上限、含契约标记 `RPHubExternal`。可执行代码不做字段级 schema 校验——任何字段级校验都是新的一票否决点。
 - **注入只在主页**（`/`）；`/character`、`/novel` 等工坊页不注入（那边没有聊天数据），但同样做 CDN 改写。
 - 旧版契约 v1 脚本 `page/adapter/rp-hub.js` 是旧版部署的外部脚本源存档：只保留在仓库中，不参与部署、新代码零引用，勿从仓库删除——旧部署仍可能从 raw 地址加载它。
@@ -130,7 +131,7 @@ end:<db>                → databaseEnd 标记
 ## 5. 测试
 
 ```text
-npm test          # parity + worker(62) + client + adapter + sync + images + gallery + roundtrip + author(46) + 部署器
+npm test          # parity + worker(71) + client + adapter + sync + images + gallery + roundtrip + author(46) + 部署器
 npm run scale     # 300MiB 规模（RP_MIB 可调）
 npm run serve     # 本地验收服务器；RP_FIXTURE=1 时作者源站=真实作者线上版 fixture
 npm run lint      # ESLint 死代码门禁
