@@ -42,7 +42,7 @@ add('卡片工具 RPHubCardUtils', 'RPHubCardUtils', ['assets/js/core-utils.js']
 add('重掷正则 getImageTagRegex', 'getImageTagRegex', ['assets/js/core-utils.js']);
 add('未保护匹配 findUnprotectedMatches', 'findUnprotectedMatches', ['assets/js/core-utils.js']);
 add('生图令牌 image###', 'image###', ['assets/js/app.js']);
-add('图片卡属性 data-image-request', 'data-image-request', ['assets/js/app.js']);
+add('图片卡属性 data-image-tag', 'data-image-tag', ['assets/js/app.js']);
 add('工具全局挂载 window.RPHubUtils', 'window.RPHubUtils', ['assets/js/core-utils.js']);
 add('卡片工具挂载 window.RPHubCardUtils', 'window.RPHubCardUtils', ['assets/js/core-utils.js']);
 // Vue 状态名（context() 的取数路径）。

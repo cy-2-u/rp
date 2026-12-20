@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { JSDOM } = require('jsdom'), idb = require('fake-indexeddb');
-const dom = new JSDOM('<!doctype html><html><head></head><body><div data-chat-index="0"><div class="generated-image-card" data-image-request="/api/rp-image?tag=test"><img></div></div></body></html>', { url: 'https://test.local/', runScripts: 'outside-only' });
+const dom = new JSDOM('<!doctype html><html><head></head><body><div data-chat-index="0"><div class="generated-image-card" data-image-tag="test"><img></div></div></body></html>', { url: 'https://test.local/', runScripts: 'outside-only' });
 const w = dom.window;
 for (const name of ['IDBFactory', 'IDBDatabase', 'IDBObjectStore', 'IDBCursor', 'IDBTransaction', 'IDBKeyRange']) w[name] = idb[name];
 Object.assign(w, { indexedDB: new idb.IDBFactory(), TextEncoder, TextDecoder, CompressionStream, DecompressionStream, Blob, structuredClone, AbortSignal });

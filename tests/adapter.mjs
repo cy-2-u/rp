@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { JSDOM } = require('jsdom');
-const dom = new JSDOM('<!doctype html><html><head></head><body><div id="app"></div></body></html>', { url: 'https://test.local/', runScripts: 'outside-only' });
+const dom = new JSDOM('<!doctype html><html><head></head><body><div id="app"></div><div data-chat-index="0"><div class="generated-image-card" data-image-tag="1girl, solo"><img></div></div></body></html>', { url: 'https://test.local/', runScripts: 'outside-only' });
 const w = dom.window;
 w.eval(await readFile(new URL('../page/adapter/rp-hub-v2.js', import.meta.url), 'utf8'));
 w.eval(await readFile(require.resolve('vue/dist/vue.global.prod.js'), 'utf8'));
@@ -13,15 +13,16 @@ w.RPHubStorage = { setStoredValue: async (key, value) => saved.push([key, value]
 w.eval(`
 const signal = Vue.ref(0);
 Vue.createApp({ setup() {
-    const settings = Vue.ref({ stream: true, temperature: 0.8 });
+    const settings = Vue.ref({ stream: true, temperature: 0.8, imageGenKey: 'YNAI-demo', imageModel: 'nai-diffusion-4-5-full', imageStyle: 'vertical', imageSize: '竖图' });
     const currentCharacter = Vue.ref({ uuid: 'test', name: 'test' });
     const currentStoryBranch = Vue.ref({ id: 'main' });
-    const chatHistory = Vue.ref([{ content: 'hello' }]);
+    const chatHistory = Vue.ref([{ content: 'image###1girl, solo###' }]);
     Vue.watch(signal, () => { const _memorySettingsSaveTimer = setTimeout(() => RPHubStorage.setStoredValue('memory', signal.value), 60000); });
     Vue.watch(signal, () => { const debouncedCharacterSave = setTimeout(() => RPHubStorage.setStoredValue('character', signal.value), 60000); });
     Vue.watch(signal, () => { const debouncedSave = setTimeout(() => RPHubStorage.setStoredValue('settings', signal.value), 60000); });
     Vue.watch(signal, () => { const scheduleChatHistorySave = setTimeout(() => RPHubStorage.setStoredValue('chat', signal.value), 60000); });
     Vue.onMounted(async () => {});
+    window.__adapterSim = { chatHistory };
     return { settings, currentCharacter, currentStoryBranch, chatHistory };
 }, template: '<div>ready</div>' }).mount('#app');
 signal.value = 1;
@@ -33,5 +34,30 @@ const result = await w.RPHubExternal.flush();
 assert.equal(result.ok, true, result.reason);
 assert.equal(saved.length, 4);
 assert.ok(saved.every(([, value]) => value === 1));
+const card = w.document.querySelector('.generated-image-card[data-image-tag]');
+assert.ok(card.matches('.generated-image-card[data-image-tag]'));
+const url = new URL(w.RPHubExternal.imageRequestUrl(card.dataset.imageTag));
+assert.equal(url.pathname, '/api/rp-image');
+assert.equal(url.searchParams.get('tag'), '1girl, solo');
+assert.equal(url.searchParams.get('model'), 'nai-diffusion-4-5-full');
+assert.equal(url.searchParams.get('size'), '竖图');
+assert.equal(url.searchParams.get('token'), 'YNAI-demo');
+// 重掷必须把交换后的 tag 送进 image-request，而不是回退到卡片旧的 data-image-tag。
+const reroll = w.document.createElement('button');
+reroll.className = 'generated-image-reroll';
+card.append(reroll);
+let requestInput;
+w.RPHubUtils = { getImageTagRegex: () => /image###((?:(?!image###|###)[^\r\n])*?)(?:###|(?=\r?\n)|$)/gi };
+w.RPHubCardUtils = { findUnprotectedMatches: (text, pattern) => [...text.matchAll(pattern)] };
+const unbind = w.RPHubExternal.register('image-request', input => {
+    requestInput = input;
+    return { cards: new Set(), promise: Promise.resolve({ status: 'done' }) };
+});
+reroll.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.equal(new URL(requestInput.requestUrl).searchParams.get('tag'), 'solo, 1girl');
+assert.equal(w.__adapterSim.chatHistory.value[0].content, 'image###solo, 1girl###');
+assert.equal((await w.RPHubExternal.flush()).ok, true);
+unbind();
 w.close();
 console.log('adapter: real Vue UMD initialization, watcher hooks and timer drain passed');

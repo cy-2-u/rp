@@ -39,12 +39,13 @@
 | `capabilities()` / `status()` | 逐能力健康度 + missing 列表 / 诊断摘要 |
 | `installUi()` | 同步按钮、图片管理入口、固定生图开关、YNAI 下拉、滚动按钮 |
 
-### 2.3 与作者真实代码的对接事实（2026-11 实测）
+### 2.3 与作者真实代码的对接事实（2026-12 实测）
 
 - 作者存储层：`window.RPHubStorage = Object.freeze({...})`，方法为内联箭头函数直连 dbSet/dbGet；适配层经 `defineProperty` 拦截赋值并包装（冻结原对象不可写，包装出的是新对象）。app.js 在 data-services.js 之后装载，解构到的已是包装版。
 - 写入追踪包装：`setStoredValue / deleteStoredValue / setScopedStoredValue / deleteScopedStoredValue`（作者还有裸 `deleteStoredValue`，必须一并包装，否则删除类写入不进 flush 等待）。
 - **角色删除钩子**：作者删除角色时对 `CHARACTER_SCOPED_STORAGE_NAMES = ['chat','classic_memories','branches']` 的每个作用域名调用 `deleteScopedStoredValue(name, id)`，id 含裸角色 uuid 与分支 scopeId。适配层在 `name === 'branches'` 时触发 `character-deleted(id)`；分支 scopeId 传入属无害空操作（不匹配任何记录键）。
 - 保存 watcher 标记：`_memorySettingsSaveTimer / debouncedCharacterSave / debouncedSave / scheduleChatHistorySave`，均存于 app.js；适配层经包装 `Vue.watch` 按函数文本捕获。
+- 图片卡（2026-12 作者改版）：作者从 `data-image-request`（完整 `/generate?...` URL）改为 `data-image-tag`（仅 tag）+ 异步任务 API（`/api/jobs`）。适配层按 `ANCHORS.card` 匹配 `data-image-tag`，用 tag + 当前 `settings` 经 `imageRequestUrl()` 合成同源 `/api/rp-image?...`，继续走 Worker 旧 `/generate` 与 R2 固定记录；因此不会获得作者新 job API 的排队/进度百分比，重掷仍由适配层拦截并刷新 tag。
 - 写新脚本的规范：锚点全集中在头部 `ANCHORS`；UI 安装经 MutationObserver + reconcile，每步独立容错；**flush 无法确认作者保存完成必须拒绝**；上下文探测失败返回 null（图片退化、同步不受影响）。
 - 作者自己的 cloud-backup（键控式云端备份）与本项目并存不冲突。
 
@@ -129,7 +130,7 @@ end:<db>                → databaseEnd 标记
 ## 5. 测试
 
 ```text
-npm test          # parity + worker(53) + client + adapter + sync + images + gallery + roundtrip + author(46) + 部署器
+npm test          # parity + worker(62) + client + adapter + sync + images + gallery + roundtrip + author(46) + 部署器
 npm run scale     # 300MiB 规模（RP_MIB 可调）
 npm run serve     # 本地验收服务器；RP_FIXTURE=1 时作者源站=真实作者线上版 fixture
 npm run lint      # ESLint 死代码门禁

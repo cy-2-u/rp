@@ -3,11 +3,12 @@
     'use strict';
     if (window.RPHubExternal) return;
     const ANCHORS = {
-        version: 'author-2026-11', root: '#app', storage: 'RPHubStorage',
+        version: 'author-2026-12', root: '#app', storage: 'RPHubStorage',
         save: ['_memorySettingsSaveTimer', 'debouncedCharacterSave', 'debouncedSave', 'scheduleChatHistorySave'],
-        card: '.generated-image-card[data-image-request]', row: '[data-chat-index]', reroll: '.generated-image-reroll', label: '.generated-image-progress-label',
+        card: '.generated-image-card[data-image-tag]', row: '[data-chat-index]', reroll: '.generated-image-reroll', label: '.generated-image-progress-label',
         user: '.app-navigation-user', nav: '.app-navigation-grid', settings: '沉浸模式', model: '生图版本', input: 'textarea.chat-input-scrollbar', chat: '.chat-view-root > .flex-1.overflow-y-auto'
     };
+    const IMAGE_NEGATIVE = '{{{{bad anatomy}}}},{bad feet},bad hands,{{{bad proportions}}},{blurry},cloned face,cropped,{{{deformed}}},{{{disfigured}}},error,{{{extra arms}}},{extra digit},{{{extra legs}}},extra limbs,{{extra limbs}},{fewer digits},{{{fused fingers}}},gross proportions,ink eyes,ink hair,jpeg artifacts,{{{{long neck}}}},low quality,{malformed limbs},{{missing arms}},{{missing fingers}},{{missing legs}},{{{more than 2 nipples}}},mutated hands,{{{mutation}}},normal quality,owres,{{poorly drawn face}},{{poorly drawn hands}},reen eyes,signature,text,{{too many fingers}},{{{ugly}}},username,uta,watermark,worst quality,{{{more than 2 legs}}},awkward hand sign,weird hand gesture,contorted hand,unnatural finger pose,deformed hand gesture,{shaka},{hang loose},{{rock on}},{shaka sign}';
     let Vue;
     const hooks = new Map(), timers = new Map(), writes = new Set(), errors = new Map(), markers = new Set();
     const nativeTimer = window.setTimeout.bind(window), nativeClear = window.clearTimeout.bind(window);
@@ -70,10 +71,21 @@
             if (img) { img.loading = 'lazy'; img.decoding = 'async'; if (imageObserver) { deferred.set(img, job.imageUrl); imageObserver.observe(img); } else img.src = job.imageUrl; }
         }
     }
-    function load(card, requestUrl = card.dataset.imageRequest, fresh = false) {
-        const current = context(card), handler = hooks.get('image-request');
-        if (!current || !handler || !requestUrl) return;
-        const url = new URL(requestUrl, location.href);
+    function imageRequestUrl(tag) {
+        const settings = get('settings') || {};
+        const artist = window.RPHubCardUtils?.getImageStyleArtists?.(settings.imageStyle, settings.customImageArtists) || '';
+        const url = new URL('/api/rp-image', location.origin);
+        for (const [name, value] of Object.entries({
+            tag, token: settings.imageGenKey || '', model: settings.imageModel || 'nai-diffusion-4-5-full', artist,
+            size: settings.imageSize || '竖图', steps: '40', scale: '6', cfg: '0', sampler: 'k_dpmpp_2m_sde',
+            negative: IMAGE_NEGATIVE, nocache: '0', noise_schedule: 'karras'
+        })) url.searchParams.set(name, String(value));
+        return url.href;
+    }
+    function load(card, requestUrl = '', fresh = false) {
+        const current = context(card), handler = hooks.get('image-request'), tag = card.dataset.imageTag;
+        if (!current || !handler || (!requestUrl && !tag)) return;
+        const url = new URL(requestUrl || imageRequestUrl(tag), location.href);
         if (!url.searchParams.get('token')) url.searchParams.set('token', current.imageGenKey);
         card.style.aspectRatio = { '横图': '1216/832', '方图': '1' }[url.searchParams.get('size')] || '832/1216';
         const task = handler({ card, requestUrl: url.href, fresh, ...current, render });
@@ -368,15 +380,15 @@
         const tags = match[1].split(',').map(t => t.trim()).filter(Boolean);
         if (tags.length < 2) return;
         const i = Math.floor(Math.random() * (tags.length - 1)); [tags[i], tags[i + 1]] = [tags[i + 1], tags[i]];
-        const url = new URL(card.dataset.imageRequest, location.href); url.searchParams.set('tag', tags.join(', '));
+        const url = imageRequestUrl(tags.join(', '));
         b.disabled = true;
         try {
-            const result = await load(card, url.href, true), latest = context(card);
+            const result = await load(card, url, true), latest = context(card);
             if (result?.status === 'done' && current.autoImageGen !== false && latest?.characterId === current.characterId && latest.storyScopeId === current.storyScopeId && latest.message === current.message && current.message.content === original) { current.message.content = original.slice(0, match.index) + 'image###' + tags.join(', ') + '###' + original.slice(match.index + match[0].length); chatSave(); }
         } finally { b.disabled = false; }
     }, true);
     const external = {
-        version: 2, anchors: ANCHORS.version, flush, context, describeCard, installUi,
+        version: 2, anchors: ANCHORS.version, flush, context, describeCard, installUi, imageRequestUrl,
         imageKey: () => String(get('settings')?.imageGenKey || ''),
         register(name, handler) { hooks.set(name, handler); return () => { if (hooks.get(name) === handler) hooks.delete(name); }; },
         capabilities() { const missing = ANCHORS.save.filter(key => !markers.has(key)); if (!mounted) missing.push('mounted'); if (!storage) missing.push('storage'); return { flush: !missing.length, images: Boolean(state && hooks.has('image-request')), missing }; },
